@@ -1,0 +1,534 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_tts/flutter_tts.dart';
+import 'package:speech_to_text/speech_recognition_result.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import '../persona.dart';
+import 'actions.dart';
+import 'arabic.dart';
+import 'brain.dart';
+import 'faceprint.dart';
+import 'hand.dart';
+import 'intent.dart';
+import 'latency.dart';
+import 'store.dart';
+import 'voiceprint.dart';
+
+enum Phase { boot, idle, verifying, listening, thinking, speaking, error }
+
+/// حالة المساعد: idle -> (كلمة التنبيه) -> verifying -> listening -> thinking -> speaking
+class Assistant extends ChangeNotifier {
+  Phase phase = Phase.idle;
+  String statusAr = 'جاهز';
+  String heard = '';
+  String reply = '';
+  String? pendingQuestion;
+  IntentResult? pendingIntent;
+  bool awaitingConfirm = false;
+  bool voiceprintEnrolled = false;
+  bool brainReady = false;
+  double micLevel = 0;
+  Uint8List? lastFrame;
+  FaceDetection? faceBox;
+  bool faceRecognized = false;
+  Timer? _faceTimer;
+  bool _greetedThisSession = false;
+  HandFrame? hand;
+  StreamSubscription<HandFrame>? _handSub;
+  double handFps = 0;
+  bool _disposed = false;
+  final List<String> log = <String>[];
+
+  final SpeechToText _stt = SpeechToText();
+  final FlutterTts _tts = FlutterTts();
+  bool _sttReady = false;
+  bool _busy = false;
+  String _lastPartial = '';
+  bool _wakeMatched = false;
+  final Stopwatch _turn = Stopwatch();
+  final Stopwatch _speechClock = Stopwatch();
+  Timer? _idleTimer;
+
+  Future<void> init() async {
+    phase = Phase.boot;
+    notifyListeners();
+    try {
+      await _tts.setLanguage('ar-EG');
+      await _tts.setSpeechRate(0.5);
+      await _tts.setPitch(1.0);
+      await _tts.awaitSpeakCompletion(false);
+    } catch (_) {}
+    try {
+      _sttReady = await _stt.initialize(
+        onError: (dynamic e) => _note('stt error: ${e.errorMsg}'),
+        onStatus: (String s) {
+          if (s == 'done' || s == 'notListening') {
+            if (phase == Phase.listening) _finishListening();
+          }
+        },
+      );
+    } catch (e) {
+      _sttReady = false;
+    }
+    voiceprintEnrolled = await Store.hasVoiceprint();
+    brainReady = await Store.hasBrain();
+    phase = Phase.idle;
+    statusAr = _sttReady ? 'قول "${Persona.wakePhrases.first}"' : 'الميكروفون مش متاح';
+    notifyListeners();
+    if (_sttReady) _startIdleListening();
+    await startFaceWatch();
+    await startHandWatch();
+  }
+
+  void _note(String s) {
+    log.insert(0, '${DateTime.now().toIso8601String().substring(11, 19)} $s');
+    if (log.length > 120) log.removeLast();
+  }
+
+  Future<void> _startIdleListening() async {
+    if (!_sttReady || _busy) return;
+    _wakeMatched = false;
+    _lastPartial = '';
+    try {
+      await _stt.listen(
+        onResult: _onIdleResult,
+        localeId: 'ar_EG',
+        listenFor: const Duration(seconds: 25),
+        pauseFor: const Duration(seconds: 4),
+        listenOptions: SpeechListenOptions(
+          partialResults: true,
+          cancelOnError: true,
+          onDevice: false,
+        ),
+      );
+      statusAr = 'سامع... قول "${Persona.wakePhrases.first}"';
+      phase = Phase.idle;
+      notifyListeners();
+    } catch (e) {
+      _note('listen fail $e');
+    }
+  }
+
+  void _onIdleResult(SpeechRecognitionResult r) {
+    final String text = Ar.normalize(Ar.digitsToLatin(r.recognizedWords));
+    if (text.isEmpty) return;
+    if (text != _lastPartial) {
+      _lastPartial = text;
+      micLevel = (r.hasConfidenceRating ? r.confidence : 0.5).clamp(0.0, 1.0);
+    }
+    final bool hit = Persona.wakePhrases
+        .any((String w) => text.contains(Ar.normalize(w)));
+    if (hit && !_wakeMatched && !_busy) {
+      _wakeMatched = true;
+      _speechClock
+        ..reset()
+        ..start();
+      _onWake(text);
+    }
+    if (r.finalResult && !_wakeMatched) {
+      // مفيش كلمة تنبيه: نرجع نسمع
+      _startIdleListening();
+    }
+  }
+
+  Future<void> _onWake(String text) async {
+    _busy = true;
+    _turn
+      ..reset()
+      ..start();
+    phase = Phase.verifying;
+    statusAr = 'بصمات صوتك...';
+    notifyListeners();
+    LatencyLog.i.add(Stage.wake, 0); // بيتحسب من partial timestamp لو متاح
+
+    // تحقق بصمة الصوت (لو متسجلة ومفعّلة)
+    final bool gate = await Store.flag(Store.kVoiceGate, true);
+    if (gate && voiceprintEnrolled) {
+      final Stopwatch sw = Stopwatch()..start();
+      final bool ok = await _verifyVoice();
+      LatencyLog.i.add(Stage.verify, sw.elapsedMilliseconds);
+      if (!ok) {
+        _busy = false;
+        phase = Phase.idle;
+        statusAr = Persona.voiceRejected;
+        reply = Persona.voiceRejected;
+        notifyListeners();
+        await _speak(Persona.voiceRejected);
+        _startIdleListening();
+        return;
+      }
+    }
+
+    // نسمع الأمر
+    phase = Phase.listening;
+    statusAr = 'اتفضل يا سامي';
+    notifyListeners();
+    await _speak(Persona.greeting);
+    _listenCommand();
+  }
+
+  Future<bool> _verifyVoice() async {
+    try {
+      final Int16List pcm = await VoiceCapture.record(const Duration(milliseconds: 1600));
+      if (pcm.isEmpty) return true; // مفيش صوت: مانرفضش بسبب عطل تقني
+      final List<double> emb = Voiceprint.embed(pcm);
+      final List<double>? stored = await Store.voiceprint();
+      if (stored == null) return true;
+      final double sim = Voiceprint.cosine(emb, stored);
+      _note('voiceprint similarity ${sim.toStringAsFixed(3)}');
+      final double thr = await Store.dbl(Store.kThreshold, 0.80);
+      return sim >= thr;
+    } catch (e) {
+      _note('verify fail $e');
+      return true;
+    }
+  }
+
+  void _listenCommand() {
+    _lastPartial = '';
+    try {
+      _stt.listen(
+        onResult: _onCommandResult,
+        localeId: 'ar_EG',
+        listenFor: const Duration(seconds: 15),
+        pauseFor: const Duration(seconds: 3),
+        listenOptions: SpeechListenOptions(
+          partialResults: true,
+          cancelOnError: true,
+        ),
+      );
+    } catch (e) {
+      _note('cmd listen fail $e');
+    }
+  }
+
+  void _onCommandResult(SpeechRecognitionResult r) {
+    if (r.recognizedWords.isNotEmpty) {
+      heard = r.recognizedWords;
+      micLevel = (r.hasConfidenceRating ? r.confidence : 0.5).clamp(0.0, 1.0);
+      notifyListeners();
+    }
+    if (r.finalResult) {
+      _finishListening();
+    }
+  }
+
+  Future<void> _finishListening() async {
+    if (phase != Phase.listening) return;
+    phase = Phase.thinking;
+    statusAr = 'بفكر...';
+    notifyListeners();
+    LatencyLog.i.add(Stage.stt, _turn.elapsedMilliseconds);
+    await handleText(heard, spoken: true);
+  }
+
+  /// كل النص بيعدي من هنا — سواء جه من الميكروفون أو من الكتابة.
+  Future<void> handleText(String text, {bool spoken = false}) async {
+    final String t = text.trim();
+    if (t.isEmpty) {
+      _busy = false;
+      phase = Phase.idle;
+      statusAr = 'مسمعتش حاجة';
+      notifyListeners();
+      _startIdleListening();
+      return;
+    }
+    final Stopwatch sw = Stopwatch()..start();
+    final IntentResult r = IntentParser.parse(t);
+    LatencyLog.i.add(Stage.intent, sw.elapsedMilliseconds);
+    _note('heard="$t" intent=${r.kind.name} conf=${r.confidence}');
+
+    // 1) مش واثق => سؤال واحد بدل التنفيذ
+    if (r.confidence < IntentParser.minConfidence) {
+      await _askFor(r.clarification ?? Persona.askAgain, t);
+      return;
+    }
+
+    // 2) أمر حساس => تأكيد بالنص اللي سمعته
+    final bool needConfirm = r.isDestructive &&
+        r.confidence < 0.95 &&
+        await Store.flag(Store.kConfirm, true);
+    if (needConfirm) {
+      pendingIntent = r;
+      awaitingConfirm = true;
+      phase = Phase.listening;
+      statusAr = 'قلت: "$t" — أنفذ؟';
+      notifyListeners();
+      await _speak('قلت $t. أنفذ؟');
+      return;
+    }
+    await execute(r, t);
+  }
+
+  Future<void> _askFor(String question, String heardText) async {
+    reply = question;
+    statusAr = question;
+    pendingQuestion = question;
+    phase = Phase.speaking;
+    notifyListeners();
+    await _speak(question);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
+  }
+
+  Future<void> confirmYes() async {
+    final IntentResult? r = pendingIntent;
+    awaitingConfirm = false;
+    pendingIntent = null;
+    if (r == null) return;
+    await execute(r, heard);
+  }
+
+  Future<void> confirmNo() async {
+    awaitingConfirm = false;
+    pendingIntent = null;
+    reply = 'تمام، مش هنفذ.';
+    statusAr = reply;
+    phase = Phase.speaking;
+    notifyListeners();
+    await _speak(reply);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
+  }
+
+
+  static const MethodChannel _cam = MethodChannel('jarvis/native');
+
+  /// "إيه دي؟" — فريم واحد من الكاميرا للموديل، والرد بيتقال.
+  /// من غير مفتاح الميزة دي مقفولة والتطبيق بيقول كده صريح.
+  Future<void> describeScene(String question) async {
+    phase = Phase.thinking;
+    statusAr = 'ببص...';
+    reply = '';
+    notifyListeners();
+    final String? key = await Store.secret(Store.kGeminiKey);
+    if (key == null || key.trim().isEmpty) {
+      reply = 'الشوف محتاج مفتاح الموديل. من غير مفتاح مفيش وصف للصور.';
+      statusAr = reply;
+      phase = Phase.speaking;
+      notifyListeners();
+      await _speak(reply);
+      _busy = false;
+      phase = Phase.idle;
+      notifyListeners();
+      _startIdleListening();
+      return;
+    }
+    Uint8List? frame;
+    try {
+      frame = await _cam.invokeMethod<Uint8List>('captureFrame');
+    } catch (e) {
+      _note('camera fail $e');
+    }
+    if (frame == null || frame.isEmpty) {
+      reply = 'مش عرفت أفتح الكاميرا. اتأكد إن الإذن متاح.';
+      statusAr = reply;
+      phase = Phase.speaking;
+      notifyListeners();
+      await _speak(reply);
+      _busy = false;
+      phase = Phase.idle;
+      notifyListeners();
+      _startIdleListening();
+      return;
+    }
+    lastFrame = frame;
+    final String model = await Store.model();
+    final BrainReply? b = await Brain.askAboutImage(
+        question: question.isEmpty ? 'إيه ده؟' : question,
+        jpeg: frame,
+        apiKey: key,
+        model: model);
+    LatencyLog.i.add(Stage.brain, b?.ms ?? 0);
+    reply = b?.text ?? 'مفيش رد.';
+    statusAr = b?.fromModel == true ? 'رد الموديل' : 'الموديل مش متاح';
+    phase = Phase.speaking;
+    notifyListeners();
+    await _speak(reply);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
+  }
+
+  /// زرار الكاميرا: نفس المسار من غير كلام.
+  Future<void> describeByTap() async {
+    _busy = true;
+    await describeScene('إيه ده؟');
+  }
+
+  Future<void> execute(IntentResult r, String text) async {
+    phase = Phase.thinking;
+    statusAr = 'بنفذ...';
+    notifyListeners();
+
+    String answer = '';
+    bool ok = false;
+
+    if (r.kind == IntentKind.vision) {
+      await describeScene(text);
+      return;
+    }
+    if (r.kind != IntentKind.unknown) {
+      final ActionResult a = await Actions.run(r);
+      ok = a.ok;
+      answer = a.speak;
+      if (a.detail != null) _note('action detail: ${a.detail}');
+    }
+
+    if (!ok && answer.isEmpty) {
+      // مفيش أمر محلي واضح: نجرب العقل لو فيه مفتاح، وإلا نقول الحقيقة
+      final String? key = await Store.secret(Store.kGeminiKey);
+      if (key != null && key.trim().isNotEmpty) {
+        final String model = await Store.model();
+        final BrainReply? b = await Brain.ask(question: text, apiKey: key, model: model);
+        if (b != null) {
+          LatencyLog.i.add(Stage.brain, b.ms);
+          answer = b.text;
+          ok = true;
+          if (!b.fromModel) {
+            answer = '$answer (ده كلام التطبيق مش الموديل)';
+          }
+        }
+      } else {
+        answer = 'معنديش إجابة للأمر ده من غير مفتاح الموديل. '
+            'أقدر أقولك الوقت، أضبط منبه، أكتب ملاحظة، أحسب، أو أفتح تطبيق.';
+      }
+    } else if (!ok && answer.isNotEmpty) {
+      // فشل التنفيذ: بنقول الحقيقة
+      _note('action failed: $answer');
+    }
+
+    reply = answer;
+    statusAr = answer;
+    phase = Phase.speaking;
+    notifyListeners();
+    LatencyLog.i.add(Stage.total, _turn.elapsedMilliseconds);
+    await _speak(answer);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
+  }
+
+  Future<void> _speak(String text) async {
+    if (text.trim().isEmpty) return;
+    final Stopwatch sw = Stopwatch()..start();
+    try {
+      await _tts.speak(text);
+    } catch (e) {
+      _note('tts fail $e');
+    }
+    LatencyLog.i.add(Stage.tts, sw.elapsedMilliseconds);
+  }
+
+  Future<void> stopSpeaking() async {
+    try {
+      await _tts.stop();
+    } catch (_) {}
+  }
+
+  /// مراقبة الوش: كشف كل ١.٥ ثانية، وترحيب مرة واحدة أول ما يتعرف عليه.
+  Future<void> startFaceWatch() async {
+    _faceTimer?.cancel();
+    _handSub?.cancel();
+    // مفيش تعرف على الوش قبل ما يسجل وشه: مفيش كاميرا شغالة من غير اختياره.
+    final bool enrolled = await Store.hasFaceprint();
+    final bool on = enrolled && await Store.flag(Store.kFaceMode, true);
+    if (!on) {
+      faceBox = null;
+      notifyListeners();
+      return;
+    }
+    _faceTimer = Timer.periodic(const Duration(milliseconds: 1500), (Timer _) async {
+      if (_busy || phase == Phase.speaking) return;
+      final FaceDetection d = await FacePrint.detect();
+      if (_disposed) return;
+      faceBox = d.found ? d : null;
+      if (d.found) {
+        final List<double>? stored = await Store.faceprint();
+        if (stored != null) {
+          final double sim = FacePrint.cosine(FacePrint.embed(d), stored);
+          faceRecognized = sim >= 0.72;
+          if (faceRecognized && !_greetedThisSession) {
+            _greetedThisSession = true;
+            _note('face matched ${sim.toStringAsFixed(3)}');
+            reply = Persona.greeting;
+            statusAr = Persona.greeting;
+            notifyListeners();
+            await _speak(Persona.greeting);
+          }
+        }
+      } else {
+        faceRecognized = false;
+        _greetedThisSession = false;
+      }
+      notifyListeners();
+    });
+  }
+
+  /// تتبع الإيد: لقطة كل ٨٠٠ مللي. ده مش فيديو سلس، ده لقطات متتابعة،
+  /// والمعدل الحقيقي بيتقاس وبينزل في شاشة الإعدادات.
+  Future<void> startHandWatch() async {
+    _handSub?.cancel();
+    final bool on = await Store.flag(Store.kHandMode, false);
+    if (!on) {
+      hand = null;
+      notifyListeners();
+      return;
+    }
+    // ستريم متصل بدل اللقطات: الكاميرا بتبعت كل فريم للموديل، والمعدل
+    // اللي بيوصل هو المعدل الحقيقي. مفيش interpolation ولا فريمات مستعارة.
+    await HandTracking.startStream();
+    await _handSub?.cancel();
+    _handSub = HandTracking.stream().listen((HandFrame f) {
+      if (_disposed) return;
+      hand = f.found ? f : null;
+      handFps = f.fps;
+      if (f.fps > 0) {
+        LatencyLog.i.add(Stage.hand, (1000 / f.fps).round());
+      }
+      notifyListeners();
+    }, onError: (Object e) {
+      _note('hand stream error $e');
+    });
+  }
+
+  void stopHandWatch() {
+    _handSub?.cancel();
+    _handSub = null;
+    HandTracking.stopStream();
+    hand = null;
+    notifyListeners();
+  }
+
+  void stopFaceWatch() {
+    _faceTimer?.cancel();
+    _handSub?.cancel();
+    _faceTimer = null;
+    faceBox = null;
+    notifyListeners();
+  }
+
+  Future<void> refreshFlags() async {
+    voiceprintEnrolled = await Store.hasVoiceprint();
+    brainReady = await Store.hasBrain();
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _idleTimer?.cancel();
+    _faceTimer?.cancel();
+    _handSub?.cancel();
+    _stt.cancel();
+    super.dispose();
+  }
+}

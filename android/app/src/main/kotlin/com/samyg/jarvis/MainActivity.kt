@@ -1,0 +1,583 @@
+package com.samyg.jarvis
+
+import android.app.AlarmManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.hardware.camera2.CameraManager
+import android.Manifest
+import android.content.pm.PackageManager
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.MediaRecorder
+import android.net.Uri
+import android.os.BatteryManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import com.google.mediapipe.framework.image.BitmapImageBuilder
+import com.google.mediapipe.tasks.core.BaseOptions
+import com.google.mediapipe.tasks.core.Delegate
+import com.google.mediapipe.tasks.vision.core.RunningMode
+import com.google.mediapipe.tasks.vision.handlandmarker.HandLandmarker
+import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.EventChannel
+import io.flutter.plugin.common.MethodChannel
+
+class MainActivity : FlutterActivity() {
+    private val CH = "jarvis/native"
+
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "jarvis/hand")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(args: Any?, sink: EventChannel.EventSink?) {
+                    handSink = sink
+                }
+                override fun onCancel(args: Any?) {
+                    handSink = null
+                }
+            })
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CH)
+            .setMethodCallHandler { call, result ->
+                try {
+                    when (call.method) {
+                        "battery" -> {
+                            val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                            result.success(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY))
+                        }
+                        "torch" -> result.success(torch(call.argument<Boolean>("on") ?: false))
+                        "volume" -> {
+                            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                            val d = call.argument<Int>("delta") ?: 0
+                            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, d, AudioManager.FLAG_SHOW_UI)
+                            result.success(true)
+                        }
+                        "setAlarm" -> {
+                            val h = call.argument<Int>("hour") ?: -1
+                            val m = call.argument<Int>("minute") ?: 0
+                            val label = call.argument<String>("label") ?: "منبه"
+                            result.success(AlarmHelper.schedule(this, h, m, label, 0))
+                        }
+                        "setTimer" -> {
+                            val s = call.argument<Int>("seconds") ?: 0
+                            val label = call.argument<String>("label") ?: "مؤقت"
+                            result.success(AlarmHelper.schedule(this, -1, -1, label, s))
+                        }
+                        "openApp" -> result.success(openApp(call.argument<String>("name") ?: ""))
+                        "dial" -> {
+                            val n = call.argument<String>("number") ?: ""
+                            val i = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$n"))
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(i)
+                            result.success(true)
+                        }
+                        "recordPcm" -> {
+                            val ms = call.argument<Int>("ms") ?: 1600
+                            result.success(recordPcm(ms))
+                        }
+                        "captureFrame" -> result.success(captureFrame())
+                        "detectFace" -> result.success(detectFace())
+                        "detectHand" -> result.success(detectHand())
+                        "startHandStream" -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                checkSelfPermission(Manifest.permission.CAMERA) !=
+                                PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(Manifest.permission.CAMERA), 42)
+                            }
+                            startHandStream()
+                            result.success(true)
+                        }
+                        "stopHandStream" -> {
+                            stopHandStream()
+                            result.success(true)
+                        }
+                        "requestCamera" -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                checkSelfPermission(Manifest.permission.CAMERA) !=
+                                PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(Manifest.permission.CAMERA), 42)
+                            }
+                            result.success(true)
+                        }
+                        "requestMic" -> {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) !=
+                                PackageManager.PERMISSION_GRANTED) {
+                                requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 41)
+                            }
+                            result.success(true)
+                        }
+                        else -> result.notImplemented()
+                    }
+                } catch (e: Exception) {
+                    result.error("native_error", e.message, null)
+                }
+            }
+    }
+
+    private var handLandmarker: HandLandmarker? = null
+    private var liveLandmarker: HandLandmarker? = null
+    private var handSink: EventChannel.EventSink? = null
+    private var cameraProvider: ProcessCameraProvider? = null
+    private val analysisExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var framesSeen = 0
+    private var fpsWindowStart = 0L
+    private var lastFps = 0.0
+    private var lastStamp = 0L
+
+    /// ستريم كاميرا متصل: كل فريم بيروح للموديل على طول (LIVE_STREAM)
+    /// والنتيجة بتتبعت لـDart عن طريق EventChannel.
+    private fun startHandStream() {
+        if (liveLandmarker == null) {
+            try {
+                // GPU الأول (أسرع بكتير في الفيديو)، ولو مش متاح على الجهاز
+                // بنرجع لـCPU بدل ما الكاميرا تفضل ميتة.
+                var base = BaseOptions.builder()
+                    .setModelAssetPath("hand_landmarker.task")
+                    .setDelegate(Delegate.GPU)
+                    .build()
+                val opts = HandLandmarker.HandLandmarkerOptions.builder()
+                    .setBaseOptions(base)
+                    .setNumHands(1)
+                    .setRunningMode(RunningMode.LIVE_STREAM)
+                    .setMinHandDetectionConfidence(0.5f)
+                    .setMinHandPresenceConfidence(0.5f)
+                    .setMinTrackingConfidence(0.5f)
+                    .setResultListener { result, _ ->
+                        val hands = result.landmarks()
+                        val map = HashMap<String, Any>()
+                        if (hands.isEmpty()) {
+                            map["found"] = false
+                        } else {
+                            val pts = hands[0]
+                            val flat = DoubleArray(pts.size * 3)
+                            for (i in pts.indices) {
+                                flat[i * 3] = pts[i].x().toDouble()
+                                flat[i * 3 + 1] = pts[i].y().toDouble()
+                                flat[i * 3 + 2] = pts[i].z().toDouble()
+                            }
+                            map["found"] = true
+                            map["pts"] = flat
+                            val handed = result.handednesses()
+                            if (handed.isNotEmpty() && handed[0].isNotEmpty()) {
+                                map["label"] = handed[0][0].categoryName()
+                            }
+                        }
+                        map["fps"] = lastFps
+                        mainHandler.post { handSink?.success(map) }
+                    }
+                    .build()
+                try {
+                    liveLandmarker = HandLandmarker.createFromOptions(this, opts)
+                } catch (gpuErr: Throwable) {
+                    base = BaseOptions.builder()
+                        .setModelAssetPath("hand_landmarker.task")
+                        .setDelegate(Delegate.CPU)
+                        .build()
+                    val cpuOpts = HandLandmarker.HandLandmarkerOptions.builder()
+                        .setBaseOptions(base)
+                        .setNumHands(1)
+                        .setRunningMode(RunningMode.LIVE_STREAM)
+                        .setMinHandDetectionConfidence(0.5f)
+                        .setMinHandPresenceConfidence(0.5f)
+                        .setMinTrackingConfidence(0.5f)
+                        .setResultListener { result, _ ->
+                            val hands = result.landmarks()
+                            val map = HashMap<String, Any>()
+                            if (hands.isEmpty()) {
+                                map["found"] = false
+                            } else {
+                                val pts = hands[0]
+                                val flat = DoubleArray(pts.size * 3)
+                                for (i in pts.indices) {
+                                    flat[i * 3] = pts[i].x().toDouble()
+                                    flat[i * 3 + 1] = pts[i].y().toDouble()
+                                    flat[i * 3 + 2] = pts[i].z().toDouble()
+                                }
+                                map["found"] = true
+                                map["pts"] = flat
+                            }
+                            map["fps"] = lastFps
+                            mainHandler.post { handSink?.success(map) }
+                        }
+                        .build()
+                    liveLandmarker = HandLandmarker.createFromOptions(this, cpuOpts)
+                }
+            } catch (e: Exception) {
+                mainHandler.post {
+                    handSink?.error("hand_model", e.message, null)
+                }
+                return
+            }
+        }
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val provider = future.get()
+                cameraProvider = provider
+                val analysis = ImageAnalysis.Builder()
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .build()
+                analysis.setAnalyzer(analysisExecutor) { proxy: ImageProxy ->
+                    try {
+                        val bmp0 = proxy.toBitmap()
+                        val rot = proxy.imageInfo.rotationDegrees
+                        val bmp = if (rot == 0) bmp0 else {
+                            val m = android.graphics.Matrix()
+                            m.postRotate(rot.toFloat())
+                            android.graphics.Bitmap.createBitmap(
+                                bmp0, 0, 0, bmp0.width, bmp0.height, m, true)
+                        }
+                        framesSeen++
+                        val now = SystemClock.uptimeMillis()
+                        if (fpsWindowStart == 0L) fpsWindowStart = now
+                        if (now - fpsWindowStart >= 1000) {
+                            lastFps = framesSeen * 1000.0 / (now - fpsWindowStart)
+                            framesSeen = 0
+                            fpsWindowStart = now
+                        }
+                        val stamp = if (now > lastStamp) now else lastStamp + 1
+                        lastStamp = stamp
+                        liveLandmarker?.detectAsync(BitmapImageBuilder(bmp).build(), stamp)
+                    } catch (e: Exception) {
+                        // فريم وحش: بنتخطاه
+                    } finally {
+                        proxy.close()
+                    }
+                }
+                provider.unbindAll()
+                provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, analysis)
+            } catch (e: Exception) {
+                mainHandler.post { handSink?.error("camera", e.message, null) }
+            }
+        }, androidx.core.content.ContextCompat.getMainExecutor(this))
+    }
+
+    private fun stopHandStream() {
+        try {
+            cameraProvider?.unbindAll()
+        } catch (e: Exception) {}
+        cameraProvider = null
+    }
+
+    /// كشف إيد واحدة بـMediaPipe وإرجاع ٢١ نقطة (x,y,z) مطبعة 0..1.
+    private fun detectHand(): Map<String, Any> {
+        val out = HashMap<String, Any>()
+        out["found"] = false
+        try {
+            if (handLandmarker == null) {
+                val base = BaseOptions.builder()
+                    .setModelAssetPath("hand_landmarker.task")
+                    .build()
+                val opts = HandLandmarker.HandLandmarkerOptions.builder()
+                    .setBaseOptions(base)
+                    .setNumHands(1)
+                    .setRunningMode(RunningMode.IMAGE)
+                    .setMinHandDetectionConfidence(0.5f)
+                    .setMinHandPresenceConfidence(0.5f)
+                    .setMinTrackingConfidence(0.5f)
+                    .build()
+                handLandmarker = HandLandmarker.createFromOptions(this, opts)
+            }
+            val jpeg = captureFrame()
+            if (jpeg.isEmpty()) return out
+            val full = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                ?: return out
+            val targetW = 640
+            val scale = targetW.toFloat() / full.width
+            val bmp = android.graphics.Bitmap.createScaledBitmap(
+                full, targetW, (full.height * scale).toInt(), true)
+            val res = handLandmarker!!.detect(BitmapImageBuilder(bmp).build())
+            val hands = res.landmarks()
+            if (hands.isEmpty()) return out
+            val pts = hands[0]
+            val flat = DoubleArray(pts.size * 3)
+            for (i in pts.indices) {
+                flat[i * 3] = pts[i].x().toDouble()
+                flat[i * 3 + 1] = pts[i].y().toDouble()
+                flat[i * 3 + 2] = pts[i].z().toDouble()
+            }
+            out["found"] = true
+            out["pts"] = flat
+            val handed = res.handednesses()
+            if (handed.isNotEmpty() && handed[0].isNotEmpty()) {
+                out["label"] = handed[0][0].categoryName()
+            }
+            return out
+        } catch (e: Exception) {
+            out["error"] = e.message ?: "hand error"
+            return out
+        }
+    }
+
+    /// كشف وش واحد في الفريم اللي الكاميرا شافته، وبيرجع مستطيل الوش
+    /// + صورة مصغرة 16x16 رمادي. التعرف نفسه (المقارنة) في Dart.
+    @Suppress("DEPRECATION")
+    private fun detectFace(): Map<String, Any> {
+        val jpeg = captureFrame()
+        val out = HashMap<String, Any>()
+        out["found"] = false
+        if (jpeg.isEmpty()) return out
+        try {
+            val full = android.graphics.BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size)
+                ?: return out
+            val targetW = 640
+            val scale = targetW.toFloat() / full.width
+            val bmp = android.graphics.Bitmap.createScaledBitmap(
+                full, targetW, (full.height * scale).toInt(), true)
+            val w = bmp.width
+            val h = bmp.height
+            val rgb = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.RGB_565)
+            val canvas = android.graphics.Canvas(rgb)
+            canvas.drawBitmap(bmp, 0f, 0f, null)
+            val detector = android.media.FaceDetector(w, h, 3)
+            val faces = arrayOfNulls<android.media.FaceDetector.Face>(3)
+            val n = detector.findFaces(rgb, faces)
+            if (n <= 0) return out
+            var best: android.media.FaceDetector.Face? = null
+            var bestConf = -1f
+            for (i in 0 until n) {
+                val f = faces[i] ?: continue
+                val c = f.confidence()
+                if (c > bestConf) { bestConf = c; best = f }
+            }
+            val face = best ?: return out
+            val mid = android.graphics.PointF()
+            face.getMidPoint(mid)
+            val eyes = face.eyesDistance()
+            val fw = eyes * 2.2f
+            val fh = eyes * 2.9f
+            out["found"] = true
+            out["cx"] = (mid.x / w).toDouble()
+            out["cy"] = (mid.y / h).toDouble()
+            out["w"] = (fw / w).toDouble()
+            out["h"] = (fh / h).toDouble()
+            out["confidence"] = bestConf.toDouble()
+            val thumb = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888)
+            val tc = android.graphics.Canvas(thumb)
+            val srcLeft = (mid.x - fw / 2).toInt().coerceIn(0, w - 1)
+            val srcTop = (mid.y - fh / 2).toInt().coerceIn(0, h - 1)
+            val srcW = fw.toInt().coerceAtMost(w - srcLeft).coerceAtLeast(1)
+            val srcH = fh.toInt().coerceAtMost(h - srcTop).coerceAtLeast(1)
+            tc.drawBitmap(bmp, android.graphics.Rect(srcLeft, srcTop, srcLeft + srcW, srcTop + srcH),
+                android.graphics.Rect(0, 0, 16, 16), android.graphics.Paint())
+            val px = IntArray(256)
+            thumb.getPixels(px, 0, 16, 0, 0, 16, 16)
+            val gray = ByteArray(256)
+            for (i in 0 until 256) {
+                val p = px[i]
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                gray[i] = ((r * 0.299 + g * 0.587 + b * 0.114).toInt()).toByte()
+            }
+            out["thumb"] = gray
+            return out
+        } catch (e: Exception) {
+            return out
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun captureFrame(): ByteArray {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 42)
+            return ByteArray(0)
+        }
+        var cam: android.hardware.Camera? = null
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var out: ByteArray = ByteArray(0)
+        try {
+            cam = android.hardware.Camera.open()
+            val params = cam.parameters
+            params.pictureFormat = android.graphics.ImageFormat.JPEG
+            val sizes = params.supportedPictureSizes
+            if (sizes != null && sizes.isNotEmpty()) {
+                val best = sizes.filter { it.width <= 1280 }
+                    .maxByOrNull { it.width * it.height }
+                    ?: sizes.minByOrNull { it.width }
+                if (best != null) params.setPictureSize(best.width, best.height)
+            }
+            cam.parameters = params
+            cam.setPreviewTexture(android.graphics.SurfaceTexture(0))
+            cam.startPreview()
+            cam.takePicture(null, null) { data, _ ->
+                out = data ?: ByteArray(0)
+                latch.countDown()
+            }
+            latch.await(6, java.util.concurrent.TimeUnit.SECONDS)
+        } catch (e: Exception) {
+            return ByteArray(0)
+        } finally {
+            try { cam?.stopPreview() } catch (e: Exception) {}
+            try { cam?.release() } catch (e: Exception) {}
+        }
+        return out
+    }
+
+    private fun recordPcm(ms: Int): ByteArray {
+        val sr = 16000
+        val want = sr * ms / 1000
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            return ByteArray(0)
+        }
+        val minBuf = AudioRecord.getMinBufferSize(
+            sr, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        if (minBuf <= 0) return ByteArray(0)
+        val buf = ShortArray(want)
+        var ar: AudioRecord? = null
+        try {
+            ar = AudioRecord(MediaRecorder.AudioSource.MIC, sr,
+                AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                maxOf(minBuf, want * 2))
+            if (ar.state != AudioRecord.STATE_INITIALIZED) return ByteArray(0)
+            ar.startRecording()
+            var read = 0
+            while (read < want) {
+                val r = ar.read(buf, read, want - read)
+                if (r <= 0) break
+                read += r
+            }
+            ar.stop()
+            val out = ByteArray(read * 2)
+            for (i in 0 until read) {
+                val v = buf[i].toInt()
+                out[i * 2] = (v and 0xFF).toByte()
+                out[i * 2 + 1] = ((v shr 8) and 0xFF).toByte()
+            }
+            return out
+        } catch (e: Exception) {
+            return ByteArray(0)
+        } finally {
+            try { ar?.release() } catch (e: Exception) {}
+        }
+    }
+
+    private fun torch(on: Boolean): Boolean {
+        return try {
+            val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val id = cm.cameraIdList.firstOrNull { cam ->
+                cm.getCameraCharacteristics(cam)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return false
+            cm.setTorchMode(id, on)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    private fun openApp(name: String): Boolean {
+        val pm = packageManager
+        val wanted = name.trim().lowercase()
+        val known = mapOf(
+            "whatsapp" to "com.whatsapp", "واتس" to "com.whatsapp", "واتساب" to "com.whatsapp",
+            "youtube" to "com.google.android.youtube", "يوتيوب" to "com.google.android.youtube",
+            "camera" to "camera", "كاميرا" to "camera", "الكاميرا" to "camera",
+            "phone" to "dialer", "تلفون" to "dialer", "التلفون" to "dialer",
+            "settings" to "settings", "الاعدادات" to "settings", "إعدادات" to "settings",
+            "chrome" to "com.android.chrome", "كروم" to "com.android.chrome",
+            "instagram" to "com.instagram.android", "انستجرام" to "com.instagram.android",
+            "facebook" to "com.facebook.katana", "فيسبوك" to "com.facebook.katana",
+            "telegram" to "org.telegram.messenger", "تليجرام" to "org.telegram.messenger",
+            "maps" to "com.google.android.apps.maps", "الخرايط" to "com.google.android.apps.maps",
+            "clock" to "clock", "الساعه" to "clock", "المنبه" to "clock",
+            "calculator" to "calculator", "الحاسبه" to "calculator",
+            "gmail" to "com.google.android.gm", "جيميل" to "com.google.android.gm"
+        )
+        val direct = known[wanted]
+        if (direct != null && !direct.startsWith("com.") == false) {
+            val i = pm.getLaunchIntentForPackage(direct)
+            if (i != null) { i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); startActivity(i); return true }
+        }
+        val apps = pm.getInstalledApplications(0)
+        for (a in apps) {
+            val label = pm.getApplicationLabel(a).toString().lowercase()
+            if (label.contains(wanted) || a.packageName.lowercase().contains(wanted)) {
+                val i = pm.getLaunchIntentForPackage(a.packageName) ?: continue
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                return true
+            }
+        }
+        return false
+    }
+}
+
+object AlarmHelper {
+    const val CHANNEL_ID = "jarvis_alarms"
+
+    fun schedule(ctx: Context, hour: Int, minute: Int, label: String, inSeconds: Int): Boolean {
+        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val at: Long = if (inSeconds > 0) {
+            System.currentTimeMillis() + inSeconds * 1000L
+        } else {
+            val now = java.util.Calendar.getInstance()
+            val c = java.util.Calendar.getInstance()
+            c.set(java.util.Calendar.HOUR_OF_DAY, hour)
+            c.set(java.util.Calendar.MINUTE, minute)
+            c.set(java.util.Calendar.SECOND, 0)
+            if (c.timeInMillis <= now.timeInMillis) c.add(java.util.Calendar.DAY_OF_YEAR, 1)
+            c.timeInMillis
+        }
+        val i = Intent(ctx, AlarmReceiver::class.java).apply {
+            putExtra("label", label)
+        }
+        val id = (System.currentTimeMillis() % 100000).toInt()
+        val pi = PendingIntent.getBroadcast(
+            ctx, id, i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            }
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+}
+
+class AlarmReceiver : BroadcastReceiver() {
+    override fun onReceive(ctx: Context, intent: Intent) {
+        val label = intent.getStringExtra("label") ?: "منبه"
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            nm.createNotificationChannel(
+                NotificationChannel(AlarmHelper.CHANNEL_ID, "منبهات جارفيس",
+                    NotificationManager.IMPORTANCE_HIGH)
+            )
+        }
+        val n = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            android.app.Notification.Builder(ctx, AlarmHelper.CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            android.app.Notification.Builder(ctx)
+        }
+        val notif = n.setContentTitle("جارفيس")
+            .setContentText(label)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setAutoCancel(true)
+            .build()
+        nm.notify((System.currentTimeMillis() % 100000).toInt(), notif)
+    }
+}

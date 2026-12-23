@@ -1,0 +1,307 @@
+import 'dart:typed_data';
+import 'package:flutter/material.dart';
+import '../core/assistant.dart';
+import '../core/latency.dart';
+import '../core/store.dart';
+import '../core/faceprint.dart';
+import '../core/voiceprint.dart';
+import 'hud.dart';
+
+class SettingsScreen extends StatefulWidget {
+  final Assistant a;
+  const SettingsScreen({super.key, required this.a});
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final TextEditingController _key = TextEditingController();
+  final TextEditingController _model = TextEditingController();
+  final TextEditingController _pin = TextEditingController();
+  final TextEditingController _city = TextEditingController();
+  bool _gate = true;
+  bool _faceMode = false;
+  bool _handMode = false;
+  bool _confirm = true;
+  bool _hasKey = false;
+  String _saved = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final String? k = await Store.secret(Store.kGeminiKey);
+    final String m = await Store.model();
+    final String? pin = await Store.secret(Store.kPin);
+    final String city = await Store.str(Store.kCity, 'Hurghada');
+    final bool gate = await Store.flag(Store.kVoiceGate, true);
+    final bool conf = await Store.flag(Store.kConfirm, true);
+    final bool fm = await Store.flag(Store.kFaceMode, true);
+    final bool fp = await Store.hasFaceprint();
+    final bool hm = await Store.flag(Store.kHandMode, false);
+    if (!mounted) return;
+    setState(() {
+      _hasKey = k != null && k.isNotEmpty;
+      _key.text = _hasKey ? '••••••••' : '';
+      _model.text = m;
+      _pin.text = pin ?? '';
+      _city.text = city;
+      _gate = gate;
+      _confirm = conf;
+      _faceMode = fm && fp;
+      _handMode = hm;
+    });
+  }
+
+  Future<void> _save() async {
+    if (_key.text.isNotEmpty && !_key.text.startsWith('•')) {
+      await Store.setSecret(Store.kGeminiKey, _key.text.trim());
+    }
+    await Store.setSecret(Store.kModel, _model.text.trim().isEmpty ? 'gemini-2.5-flash' : _model.text.trim());
+    if (_pin.text.trim().isEmpty) {
+      await Store.clearSecret(Store.kPin);
+    } else {
+      await Store.setSecret(Store.kPin, _pin.text.trim());
+    }
+    await Store.setStr(Store.kCity, _city.text.trim().isEmpty ? 'Hurghada' : _city.text.trim());
+    await Store.setFlag(Store.kVoiceGate, _gate);
+    await Store.setFlag(Store.kConfirm, _confirm);
+    await widget.a.refreshFlags();
+    await _load();
+    if (mounted) setState(() => _saved = 'اتحفظ');
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('الإعدادات'), backgroundColor: const Color(0xFF03070E)),
+        body: ListView(
+          padding: const EdgeInsets.all(18),
+          children: <Widget>[
+            const Text('مفتاح الذكاء (Google AI Studio / Gemini)',
+                style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _key,
+              obscureText: true,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(
+                  hintText: 'الصق المفتاح هنا (يتخزن مشفّر على الجهاز)'),
+              onTap: () {
+                if (_key.text.startsWith('•')) _key.clear();
+              },
+            ),
+            const SizedBox(height: 6),
+            Text(_hasKey ? 'فيه مفتاح متخزن ✓' : 'مفيش مفتاح — هيشتغل بالأوامر المحلية بس',
+                style: TextStyle(color: _hasKey ? Colors.greenAccent : Colors.orangeAccent, fontSize: 12)),
+            const SizedBox(height: 16),
+            TextField(
+              controller: _model,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(labelText: 'اسم الموديل'),
+            ),
+            const Divider(height: 32),
+            SwitchListTile(
+              value: _gate,
+              onChanged: (bool v) => setState(() => _gate = v),
+              title: const Text('تحقق بصمة الصوت'),
+              subtitle: const Text('مش أمان — تحقق من المتحدث بس'),
+            ),
+            SwitchListTile(
+              value: _faceMode,
+              onChanged: (bool v) async {
+                setState(() => _faceMode = v);
+                await Store.setFlag(Store.kFaceMode, v);
+                if (v) {
+                  await widget.a.startFaceWatch();
+                } else {
+                  widget.a.stopFaceWatch();
+                }
+              },
+              title: const Text('التعرف على الوش'),
+              subtitle: const Text('تسهيل مش أمان — بيتقدر يتخطى بصورة'),
+            ),
+            SwitchListTile(
+              value: _handMode,
+              onChanged: (bool v) async {
+                setState(() => _handMode = v);
+                await Store.setFlag(Store.kHandMode, v);
+                if (v) {
+                  await widget.a.startHandWatch();
+                } else {
+                  widget.a.stopHandWatch();
+                }
+              },
+              title: const Text('تتبع الإيد والمجسم'),
+              subtitle: const Text('لقطة كل ٠.٨ ثانية — مش فيديو سلس'),
+            ),
+            SwitchListTile(
+              value: _confirm,
+              onChanged: (bool v) => setState(() => _confirm = v),
+              title: const Text('تأكيد الأوامر الحساسة'),
+              subtitle: const Text('منبه، مكالمة، فتح تطبيق، كشاف'),
+            ),
+            TextField(
+              controller: _pin,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(labelText: 'PIN اختياري (عامل تاني)'),
+            ),
+            TextField(
+              controller: _city,
+              style: const TextStyle(color: Colors.white),
+              decoration: const InputDecoration(labelText: 'المدينة للطقس'),
+            ),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: _save, child: const Text('احفظ')),
+            if (_saved.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 8),
+                child: Text(_saved, style: const TextStyle(color: Colors.greenAccent)),
+              ),
+            const Divider(height: 32),
+            const Text('اللاتنسي المقاسة', style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 8),
+            ...<String>[
+              Stage.wake, Stage.verify, Stage.stt, Stage.intent, Stage.brain,
+              Stage.tts, Stage.hand, Stage.total
+            ].map((String s) {
+              final int? med = LatencyLog.i.median(s);
+              final int? p90 = LatencyLog.i.p90(s);
+              return Padding(
+                padding: const EdgeInsets.symmetric(vertical: 3),
+                child: Text('$s: ${med ?? '-'} ms (median)  ·  p90 ${p90 ?? '-'} ms',
+                    style: const TextStyle(color: Colors.white70, fontSize: 13)),
+              );
+            }),
+            const SizedBox(height: 8),
+            const Text(
+              'اللاتنسي دي بتتقاس على الجهاز نفسه وقت الاستخدام. لو مفيش أرقام يبقى لسه محصلش تفاعل.',
+              style: TextStyle(color: Colors.white38, fontSize: 12),
+            ),
+          ],
+        ),
+      );
+}
+
+/// تسجيل بصمة الصوت: ٣ جمل قصيرة.
+class EnrollScreen extends StatefulWidget {
+  final Assistant a;
+  const EnrollScreen({super.key, required this.a});
+  @override
+  State<EnrollScreen> createState() => _EnrollScreenState();
+}
+
+class _EnrollScreenState extends State<EnrollScreen> {
+  final List<List<double>> _samples = <List<double>>[];
+  String _msg = 'اضغط وسجّل جملة قصيرة، ٣ مرات.';
+  bool _busy = false;
+
+  Future<void> _record() async {
+    setState(() {
+      _busy = true;
+      _msg = 'بسجل ٣ ثواني... اتكلم عادي';
+    });
+    try {
+      final Int16List pcm = await _capture();
+      final List<double> e = Voiceprint.embed(pcm);
+      if (e.isEmpty) {
+        setState(() {
+          _busy = false;
+          _msg = 'مفيش صوت واضح، جرب تاني.';
+        });
+        return;
+      }
+      _samples.add(e);
+      if (_samples.length >= 3) {
+        final List<double> avg = Voiceprint.average(_samples);
+        await Store.setVoiceprint(avg);
+        await widget.a.refreshFlags();
+        setState(() {
+          _busy = false;
+          _msg = 'اتسجلت بصمة صوتك (${_samples.length} عينات).';
+        });
+      } else {
+        setState(() {
+          _busy = false;
+          _msg = 'تمام، فاضل ${3 - _samples.length}.';
+        });
+      }
+    } catch (e) {
+      setState(() {
+        _busy = false;
+        _msg = 'فشل التسجيل: $e';
+      });
+    }
+  }
+
+  Future<Int16List> _capture() async => VoiceCapture.record(const Duration(seconds: 3));
+
+  final List<List<double>> _faces = <List<double>>[];
+  String _faceMsg = 'بص للكاميرا واضغط "سجّل وشك" ٣ مرات.';
+
+  Future<void> _enrollFace() async {
+    setState(() => _faceMsg = 'ببص... خلي وشك في النص');
+    final FaceDetection d = await FacePrint.detect();
+    if (!d.found) {
+      setState(() => _faceMsg = 'مشفتش وش. قرّب من الكاميرا وجرب تاني.');
+      return;
+    }
+    final List<double> e = FacePrint.embed(d);
+    if (e.isEmpty) {
+      setState(() => _faceMsg = 'الصورة مش واضحة، جرب في نور أحسن.');
+      return;
+    }
+    _faces.add(e);
+    if (_faces.length >= 3) {
+      await Store.setFaceprint(FacePrint.average(_faces));
+      setState(() => _faceMsg = 'اتسجل وشك (${_faces.length} عينات).');
+    } else {
+      setState(() => _faceMsg = 'تمام، فاضل ${3 - _faces.length}.');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(title: const Text('بصمة الصوت'), backgroundColor: const Color(0xFF03070E)),
+        body: Padding(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              const Text(
+                'بصمة الصوت دي تحقق من المتحدث، مش أمان. '
+                'تقليد كويس للصوت ممكن يعديها. لو عايز حماية أكتر فعّل الـPIN من الإعدادات.',
+                style: TextStyle(color: Colors.white70, height: 1.6),
+              ),
+              const SizedBox(height: 24),
+              Text(_msg, style: const TextStyle(color: kCyan, fontSize: 16)),
+              const SizedBox(height: 24),
+              FilledButton(
+                onPressed: _busy ? null : _record,
+                child: Text(_samples.length >= 3 ? 'خلصت' : 'سجّل عينة'),
+              ),
+              const Spacer(),
+              const Divider(height: 40),
+              const Text('الوش', style: TextStyle(color: kCyan, fontSize: 16)),
+              const SizedBox(height: 8),
+              const Text(
+                'التعرف على الوش تسهيل مش أمان: بيتأثر بالإضاءة والنظارة والزاوية، '
+                'وبيتقدر يتخطى بصورة. عشان كده هو اختياري وممكن تقفله.',
+                style: TextStyle(color: Colors.white70, height: 1.6),
+              ),
+              const SizedBox(height: 12),
+              Text(_faceMsg, style: const TextStyle(color: kAmber, fontSize: 15)),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: _enrollFace,
+                child: const Text('سجّل وشك'),
+              ),
+              Text('عينات الوش: ${_faces.length}/3',
+                  style: const TextStyle(color: Colors.white38)),
+            ],
+          ),
+        ),
+      );
+}
