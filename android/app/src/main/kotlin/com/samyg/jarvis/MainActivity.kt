@@ -90,6 +90,16 @@ class MainActivity : FlutterActivity() {
                         "captureFrame" -> result.success(captureFrame())
                         "detectFace" -> result.success(detectFace())
                         "detectHand" -> result.success(detectHand())
+                        "openSpeechSettings" -> {
+                            try {
+                                val i = Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(i)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
                         "startHandStream" -> {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
                                 checkSelfPermission(Manifest.permission.CAMERA) !=

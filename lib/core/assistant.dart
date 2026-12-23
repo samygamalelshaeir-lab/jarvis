@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -39,6 +40,8 @@ class Assistant extends ChangeNotifier {
   StreamSubscription<HandFrame>? _handSub;
   double handFps = 0;
   bool _disposed = false;
+  bool offline = false;
+  Timer? _netTimer;
   final List<String> log = <String>[];
 
   final SpeechToText _stt = SpeechToText();
@@ -80,6 +83,37 @@ class Assistant extends ChangeNotifier {
     if (_sttReady) _startIdleListening();
     await startFaceWatch();
     await startHandWatch();
+    await _checkNetwork();
+    _netTimer = Timer.periodic(const Duration(seconds: 30), (Timer _) => _checkNetwork());
+  }
+
+  /// فحص النت: لو مفيش نت، التعرف على الكلام محتاج حزمة عربي على الجهاز.
+  Future<void> _checkNetwork() async {
+    bool ok = false;
+    try {
+      final http.Response r = await http
+          .head(Uri.parse('https://clients3.google.com/generate_204'))
+          .timeout(const Duration(seconds: 3));
+      ok = r.statusCode < 500;
+    } catch (_) {
+      ok = false;
+    }
+    if (_disposed) return;
+    final bool nowOffline = !ok;
+    if (nowOffline != offline) {
+      offline = nowOffline;
+      if (offline) {
+        statusAr = 'مفيش نت. لو الكلام مش شغال، نزّل حزمة العربي من إعدادات الكلام.';
+      }
+      notifyListeners();
+    }
+  }
+
+  /// فتح إعدادات الكلام في أندرويد عشان ينزّل حزمة العربي الأوفلاين.
+  Future<void> openSpeechSettings() async {
+    try {
+      await _cam.invokeMethod<bool>('openSpeechSettings');
+    } catch (_) {}
   }
 
   void _note(String s) {
@@ -438,6 +472,7 @@ class Assistant extends ChangeNotifier {
   Future<void> startFaceWatch() async {
     _faceTimer?.cancel();
     _handSub?.cancel();
+    _netTimer?.cancel();
     // مفيش تعرف على الوش قبل ما يسجل وشه: مفيش كاميرا شغالة من غير اختياره.
     final bool enrolled = await Store.hasFaceprint();
     final bool on = enrolled && await Store.flag(Store.kFaceMode, true);
@@ -477,6 +512,7 @@ class Assistant extends ChangeNotifier {
   /// والمعدل الحقيقي بيتقاس وبينزل في شاشة الإعدادات.
   Future<void> startHandWatch() async {
     _handSub?.cancel();
+    _netTimer?.cancel();
     final bool on = await Store.flag(Store.kHandMode, false);
     if (!on) {
       hand = null;
@@ -502,6 +538,7 @@ class Assistant extends ChangeNotifier {
 
   void stopHandWatch() {
     _handSub?.cancel();
+    _netTimer?.cancel();
     _handSub = null;
     HandTracking.stopStream();
     hand = null;
@@ -511,6 +548,7 @@ class Assistant extends ChangeNotifier {
   void stopFaceWatch() {
     _faceTimer?.cancel();
     _handSub?.cancel();
+    _netTimer?.cancel();
     _faceTimer = null;
     faceBox = null;
     notifyListeners();
@@ -528,6 +566,7 @@ class Assistant extends ChangeNotifier {
     _idleTimer?.cancel();
     _faceTimer?.cancel();
     _handSub?.cancel();
+    _netTimer?.cancel();
     _stt.cancel();
     super.dispose();
   }

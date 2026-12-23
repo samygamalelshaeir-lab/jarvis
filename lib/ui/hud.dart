@@ -114,6 +114,26 @@ class _HudScreenState extends State<HudScreen> with SingleTickerProviderStateMix
                         ],
                       ),
                     ),
+                    if (a.offline)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                        child: InkWell(
+                          onTap: () => a.openSpeechSettings(),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: kAmber.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(color: kAmber.withValues(alpha: 0.5)),
+                            ),
+                            child: const Text(
+                              'مفيش نت — التعرف على الكلام محتاج حزمة عربي أوفلاين. اضغط هنا تفتح إعدادات الكلام.',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(color: kAmber, fontSize: 12, height: 1.5),
+                            ),
+                          ),
+                        ),
+                      ),
                     const Spacer(),
                     if (a.awaitingConfirm)
                       Row(
