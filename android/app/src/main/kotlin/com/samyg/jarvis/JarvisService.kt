@@ -50,7 +50,14 @@ class JarvisService : Service() {
             return START_NOT_STICKY
         }
         createChannel()
-        startForeground(NOTIF_ID, notification())
+        try {
+            startForeground(NOTIF_ID, notification())
+        } catch (e: Exception) {
+            // أندرويد ١٤+ بيرفض خدمة ميكروفون من الخلفية في حالات معينة.
+            // بدل ما التطبيق يقع، بنقفل الخدمة بهدوء.
+            stopSelf()
+            return START_NOT_STICKY
+        }
         return START_STICKY
     }
 

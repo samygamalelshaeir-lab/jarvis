@@ -92,6 +92,15 @@ class MainActivity : FlutterActivity() {
                         "captureFrame" -> result.success(captureFrame())
                         "detectFace" -> result.success(detectFace())
                         "detectHand" -> result.success(detectHand())
+                        "openTtsSettings" -> {
+                            try {
+                                startActivity(Intent("com.android.settings.TTS_SETTINGS")
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
                         "pickFolder" -> result.success(pickFolder())
                         "folderName" -> result.success(folderName())
                         "findFile" -> result.success(findFile(call.argument<String>("query") ?: ""))

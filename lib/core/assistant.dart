@@ -45,6 +45,8 @@ class Assistant extends ChangeNotifier {
   double handFps = 0;
   bool _disposed = false;
   bool offline = false;
+  /// مفيش صوت عربي على الجهاز: الرد بيتكتب على الشاشة بس، وبنقول ده صريح.
+  bool ttsMissing = false;
   Timer? _netTimer;
   final List<String> log = <String>[];
 
@@ -62,17 +64,28 @@ class Assistant extends ChangeNotifier {
     phase = Phase.boot;
     notifyListeners();
     try {
+      final dynamic av = await _tts.isLanguageAvailable('ar-EG');
+      ttsMissing = !(av == true || av == 1);
       await _tts.setLanguage('ar-EG');
       await _tts.setSpeechRate(0.5);
       await _tts.setPitch(1.0);
       await _tts.awaitSpeakCompletion(false);
-    } catch (_) {}
+    } catch (_) {
+      ttsMissing = true;
+    }
     try {
       _sttReady = await _stt.initialize(
-        onError: (dynamic e) => _note('stt error: ${e.errorMsg}'),
+        onError: (dynamic e) {
+          _note('stt error: ${e.errorMsg}');
+          _rearmIdle();
+        },
         onStatus: (String s) {
           if (s == 'done' || s == 'notListening') {
-            if (phase == Phase.listening) _finishListening();
+            if (phase == Phase.listening) {
+              _finishListening();
+            } else {
+              _rearmIdle();
+            }
           }
         },
       );
@@ -151,6 +164,13 @@ class Assistant extends ChangeNotifier {
     }
   }
 
+  /// فتح إعدادات الصوت في النظام عشان ينزّل صوت عربي (لو مفيش صوت).
+  Future<void> openTtsSettings() async {
+    try {
+      await _cam.invokeMethod<bool>('openTtsSettings');
+    } catch (_) {}
+  }
+
   /// فتح إعدادات الكلام في أندرويد عشان ينزّل حزمة العربي الأوفلاين.
   Future<void> openSpeechSettings() async {
     try {
@@ -161,6 +181,53 @@ class Assistant extends ChangeNotifier {
   void _note(String s) {
     log.insert(0, '${DateTime.now().toIso8601String().substring(11, 19)} $s');
     if (log.length > 120) log.removeLast();
+  }
+
+  /// المستمع بيقف لوحده بعد مهلة أو بعد خطأ. من غير إعادة التسليح دي التطبيق
+  /// بيفضل ساكت خالص لحد ما يتقفل ويتفتح — وده بالظبط شكل "مش بيرد".
+  void _rearmIdle() {
+    if (_disposed || _busy) return;
+    if (phase != Phase.idle) return;
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      if (_disposed || _busy || phase != Phase.idle) return;
+      _startIdleListening();
+    });
+  }
+
+  /// زرار الميكروفون: المستخدم بيبص للتطبيق وبيكلمه، فمفيش داعي لكلمة التنبيه.
+  Future<void> armCommand() async {
+    if (_busy) return;
+    if (!_sttReady) {
+      statusAr = 'الميكروفون مش متاح — اسمح للميكروفون من إعدادات النظام.';
+      reply = statusAr;
+      notifyListeners();
+      return;
+    }
+    _busy = true;
+    _turn
+      ..reset()
+      ..start();
+    phase = Phase.verifying;
+    statusAr = 'بصمات صوتك...';
+    notifyListeners();
+    final bool gate = await Store.flag(Store.kVoiceGate, true);
+    if (gate && voiceprintEnrolled) {
+      final bool ok = await _verifyVoice();
+      if (!ok) {
+        _busy = false;
+        phase = Phase.idle;
+        statusAr = Persona.voiceRejected;
+        reply = Persona.voiceRejected;
+        notifyListeners();
+        await _speak(Persona.voiceRejected);
+        _startIdleListening();
+        return;
+      }
+    }
+    phase = Phase.listening;
+    statusAr = 'سامعك — اتكلم';
+    notifyListeners();
+    _listenCommand();
   }
 
   Future<void> _startIdleListening() async {
@@ -319,7 +386,7 @@ class Assistant extends ChangeNotifier {
     // 0) الأمر مش محلي أو مش واضح: بيتبعت للموديل مع الأدوات المعلنة.
     //    الموديل بيختار أداة، والتطبيق هو اللي بينفذ — وبعد تأكيد لو بتغيّر حاجة.
     if (r.kind == IntentKind.unknown || r.confidence < IntentParser.minConfidence) {
-      final bool handled = await planWithAgent(t);
+      final bool handled = await planWithAgent(t, unknown: r.kind == IntentKind.unknown);
       if (handled) return;
     }
 
@@ -375,9 +442,27 @@ class Assistant extends ChangeNotifier {
 
   /// الموديل بيختار أداة من القايمة، والتطبيق بينفذها. لو الأداة بتغيّر حاجة
   /// في الجهاز بنوقف ونعرض عليه بالعربي هو هيعمل إيه، ونستنى تأكيده.
-  Future<bool> planWithAgent(String text) async {
+  Future<bool> planWithAgent(String text, {bool unknown = false}) async {
     final String? key = await Store.secret(Store.kGeminiKey);
-    if (key == null || key.trim().isEmpty) return false;
+    if (key == null || key.trim().isEmpty) {
+      // من غير مفتاح: لو الأمر مش من الأوامر المحلية، بنقول الحقيقة بالعربي
+      // بدل ما نقول "مش فهمت" ونسيبه يفتكر إن التطبيق باظ.
+      if (unknown) {
+        const String msg = 'الأمر ده محتاج مفتاح Gemini. افتح الإعدادات وحط المفتاح، '
+            'أو استخدم الأوامر المحلية: الوقت، منبه، مؤقت، ملاحظة، حسبة، فتح تطبيق.';
+        reply = msg;
+        statusAr = msg;
+        phase = Phase.speaking;
+        notifyListeners();
+        await _speak(msg);
+        _busy = false;
+        phase = Phase.idle;
+        notifyListeners();
+        _startIdleListening();
+        return true;
+      }
+      return false;
+    }
     phase = Phase.thinking;
     statusAr = 'بفكر...';
     notifyListeners();
@@ -386,7 +471,17 @@ class Assistant extends ChangeNotifier {
     LatencyLog.i.add(Stage.brain, step.ms);
     if (step.error != null) {
       _note('agent error: ${step.error}');
-      return false;
+      final String msg = step.error!;
+      reply = msg;
+      statusAr = msg;
+      phase = Phase.speaking;
+      notifyListeners();
+      await _speak(msg);
+      _busy = false;
+      phase = Phase.idle;
+      notifyListeners();
+      _startIdleListening();
+      return true;
     }
     final ToolCall? call = step.call;
     if (call != null) {
