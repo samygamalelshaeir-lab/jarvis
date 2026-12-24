@@ -48,6 +48,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
   bool offline = false;
   /// مفيش صوت عربي على الجهاز: الرد بيتكتب على الشاشة بس، وبنقول ده صريح.
   bool ttsMissing = false;
+  int _sttErrors = 0;
   /// الأصوات العربية اللي المحرك بيعرضها على الجهاز ده.
   List<Map<String, String>> arabicVoices = <Map<String, String>>[];
   String activeVoiceName = '';
@@ -81,6 +82,12 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
       _sttReady = await _stt.initialize(
         onError: (dynamic e) {
           _note('stt error: ${e.errorMsg}');
+          _sttErrors++;
+          if (_sttErrors == 3) {
+            statusAr = 'الميكروفون مش راضي يشتغل. لو «الاستماع في الخلفية» شغال، اقفله من الإعدادات وجرب تاني.';
+            reply = statusAr;
+            notifyListeners();
+          }
           _rearmIdle();
         },
         onStatus: (String s) {
@@ -300,10 +307,25 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
   void _rearmIdle() {
     if (_disposed || _busy) return;
     if (phase != Phase.idle) return;
-    Future<void>.delayed(const Duration(milliseconds: 500), () {
+    // لو المستمع فشل كذا مرة ورا بعض، يبقى في حاجة واخدة الميكروفون
+    // (زي الاستماع في الخلفية). بنقولها للمستخدم بدل ما نلف في حلقة صامتة.
+    final int waitMs = _sttErrors >= 3 ? 3000 : 500;
+    Future<void>.delayed(Duration(milliseconds: waitMs), () {
       if (_disposed || _busy || phase != Phase.idle) return;
       _startIdleListening();
     });
+  }
+
+  Future<void> _pauseBgLoop() async {
+    try {
+      await _cam.invokeMethod<bool>('pauseBgLoop');
+    } catch (_) {}
+  }
+
+  Future<void> _resumeBgLoop() async {
+    try {
+      await _cam.invokeMethod<bool>('resumeBgLoop');
+    } catch (_) {}
   }
 
   /// زرار الميكروفون: المستخدم بيبص للتطبيق وبيكلمه، فمفيش داعي لكلمة التنبيه.
@@ -382,6 +404,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
         ..start();
       _onWake(text);
     }
+    _sttErrors = 0;
     if (r.finalResult && !_wakeMatched) {
       // مفيش كلمة تنبيه: نرجع نسمع
       _startIdleListening();
@@ -947,9 +970,13 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
       _handSub = null;
       HandTracking.stopStream();
       _stt.cancel();
+      _resumeBgLoop();
       return;
     }
     if (state == AppLifecycleState.resumed) {
+      // التطبيق رجع قدام: الميكروفون للواجهة، والخدمة بتسيبه (مش الاتنين مع بعض).
+      _pauseBgLoop();
+      _sttErrors = 0;
       _netTimer ??= Timer.periodic(const Duration(seconds: 90), (Timer _) {
         if (_busy || phase != Phase.idle) return;
         _checkNetwork();

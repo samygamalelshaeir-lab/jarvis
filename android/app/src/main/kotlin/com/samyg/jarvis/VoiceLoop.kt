@@ -59,6 +59,22 @@ class VoiceLoop(
         listen()
     }
 
+    /// لما التطبيق يبقى في المقدمة: الخدمة بتسيب الميكروفون فوراً، لأن
+    /// أندرويد مش بيسمح بجلسة تعرف واحدة شغالة مرتين في نفس التطبيق.
+    fun pause() {
+        stopped = true
+        h.removeCallbacksAndMessages(null)
+        try { sr?.cancel() } catch (_: Exception) {}
+        try { sr?.destroy() } catch (_: Exception) {}
+        sr = null
+        onState("paused")
+    }
+
+    fun resume() {
+        if (!stopped) return
+        start()
+    }
+
     fun stop() {
         stopped = true
         h.removeCallbacksAndMessages(null)

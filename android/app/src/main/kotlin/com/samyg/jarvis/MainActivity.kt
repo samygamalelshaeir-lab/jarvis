@@ -106,12 +106,19 @@ class MainActivity : FlutterActivity() {
                             getSharedPreferences("jarvis", Context.MODE_PRIVATE)
                                 .edit().putBoolean("bg_listen", on).apply()
                             if (on) {
-                                getSharedPreferences("jarvis", Context.MODE_PRIVATE)
-                                    .edit().putBoolean("autostart", true).apply()
+                                // ملحوظة: مش بنلمس إعداد التشغيل التلقائي هنا. ده قرار المستخدم لوحده.
                                 JarvisService.start(this)
                             } else {
                                 JarvisService.stop(this)
                             }
+                            result.success(true)
+                        }
+                        "pauseBgLoop" -> {
+                            JarvisService.pauseLoop()
+                            result.success(true)
+                        }
+                        "resumeBgLoop" -> {
+                            JarvisService.resumeLoop()
                             result.success(true)
                         }
                         "bgListenStatus" -> result.success(
@@ -667,6 +674,22 @@ class MainActivity : FlutterActivity() {
     }
 
     private fun folderName(): String = prefs().getString("folder_name", "") ?: ""
+
+    override fun onResume() {
+        super.onResume()
+        getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+            .edit().putBoolean("ui_foreground", true).apply()
+        // الواجهة بترجع: الخدمة تسيب الميكروفون فوراً.
+        JarvisService.pauseLoop()
+    }
+
+    override fun onPause() {
+        getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+            .edit().putBoolean("ui_foreground", false).apply()
+        // الواجهة راحت للخلفية: الحلقة ترجع تسمع (لو مفعّلة).
+        JarvisService.resumeLoop()
+        super.onPause()
+    }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)

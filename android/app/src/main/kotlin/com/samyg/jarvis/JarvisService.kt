@@ -31,6 +31,17 @@ class JarvisService : Service() {
             ctx.stopService(Intent(ctx, JarvisService::class.java))
         }
 
+        /// الخدمة الشغالة دلوقتي، عشان الواجهة تقدر توقف/تشغّل الحلقة.
+        private var running: JarvisService? = null
+
+        fun pauseLoop() {
+            running?.loop?.pause()
+        }
+
+        fun resumeLoop() {
+            running?.loop?.resume()
+        }
+
         fun isEnabled(ctx: Context): Boolean {
             val p = ctx.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
             return p.getBoolean("autostart", false)
@@ -49,9 +60,11 @@ class JarvisService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        val on = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
-            .getBoolean("bg_listen", false)
-        if (on) startLoop()
+        running = this
+        val p = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+        val on = p.getBoolean("bg_listen", false)
+        val uiForeground = p.getBoolean("ui_foreground", false)
+        if (on && !uiForeground) startLoop()
     }
 
     private fun startLoop() {
@@ -70,6 +83,7 @@ class JarvisService : Service() {
     }
 
     override fun onDestroy() {
+        running = null
         stopLoop()
         super.onDestroy()
     }
