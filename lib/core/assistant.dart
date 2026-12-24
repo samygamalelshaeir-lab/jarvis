@@ -109,6 +109,44 @@ class Assistant extends ChangeNotifier {
     }
   }
 
+  /// التشغيل التلقائي مع التليفون: خدمة أمامية + إشعار ظاهر دايمًا.
+  Future<bool> autostartEnabled() async {
+    try {
+      return await _cam.invokeMethod<bool>('autostartEnabled') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> setAutostart(bool on) async {
+    try {
+      await _cam.invokeMethod<bool>('setAutostart', <String, dynamic>{'on': on});
+    } catch (_) {}
+  }
+
+  Future<bool> batteryExempt() async {
+    try {
+      return await _cam.invokeMethod<bool>('batteryExempt') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<void> requestBatteryExempt() async {
+    try {
+      await _cam.invokeMethod<bool>('requestBatteryExempt');
+    } catch (_) {}
+  }
+
+  /// بيرجع اسم الشركة المصنّعة عشان نقول للمستخدم يعمل إيه بالظبط.
+  Future<String> openAutostartSettings() async {
+    try {
+      return await _cam.invokeMethod<String>('openAutostartSettings') ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
   /// فتح إعدادات الكلام في أندرويد عشان ينزّل حزمة العربي الأوفلاين.
   Future<void> openSpeechSettings() async {
     try {

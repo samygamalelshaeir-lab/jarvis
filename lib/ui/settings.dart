@@ -161,6 +161,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 child: Text(_saved, style: const TextStyle(color: Colors.greenAccent)),
               ),
             const Divider(height: 32),
+            const Text('التشغيل مع التليفون', style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 8),
+            const Text(
+              'لما تفعّلها، جارفيس بيقوم لوحده بعد ما التليفون يرتاح، وبيبان إشعار '
+              'ثابت طول ما هو شغال. الإشعار مش مخفي: أندرويد بيمنع تطبيق بيستخدم '
+              'الميكروفون إنه يشتغل من غير علامة ظاهرة.',
+              style: TextStyle(color: Colors.white70, height: 1.6),
+            ),
+            const SizedBox(height: 8),
+            _AutostartSection(a: widget.a),
+            const Divider(height: 32),
             const Text('اللاتنسي المقاسة', style: TextStyle(color: kCyan, fontSize: 16)),
             const SizedBox(height: 8),
             ...<String>[
@@ -307,3 +318,129 @@ class _EnrollScreenState extends State<EnrollScreen> {
 }
 
 
+
+
+class _AutostartSection extends StatefulWidget {
+  final Assistant a;
+  const _AutostartSection({required this.a});
+  @override
+  State<_AutostartSection> createState() => _AutostartSectionState();
+}
+
+class _AutostartSectionState extends State<_AutostartSection> {
+  bool _on = false;
+  bool _exempt = false;
+  String _brand = '';
+  String _note = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final bool on = await widget.a.autostartEnabled();
+    final bool ex = await widget.a.batteryExempt();
+    if (mounted) setState(() {
+      _on = on;
+      _exempt = ex;
+    });
+  }
+
+  String _brandHint(String brand) {
+    final String b = brand.toLowerCase();
+    if (b.contains('xiaomi') || b.contains('redmi') || b.contains('poco')) {
+      return 'شاومي/ريدمي: افتح Security ← Permissions ← Autostart وخلي جارفيس مسموح، '
+          'وكمان Battery saver ← No restrictions.';
+    }
+    if (b.contains('samsung')) {
+      return 'سامسونج: Settings ← Battery ← Background usage limits، شيل جارفيس من '
+          '"Sleeping apps" وحطه في "Never sleeping apps".';
+    }
+    if (b.contains('huawei') || b.contains('honor')) {
+      return 'هواوي/هونر: Settings ← Battery ← App launch، خلي جارفيس "Manage manually" '
+          'وفعّل Auto-launch وRun in background.';
+    }
+    if (b.contains('oppo') || b.contains('realme') || b.contains('oneplus')) {
+      return 'أوبو/ريلمي/ون بلس: Settings ← Battery ← App management، فعّل Allow auto '
+          'launch وAllow background activity لجارفيس.';
+    }
+    if (b.contains('vivo') || b.contains('iqoo')) {
+      return 'فيفو: Settings ← Battery ← Background power consumption management، '
+          'خلي جارفيس مسموح.';
+    }
+    return 'لو التليفون قفل جارفيس بعد ما يرتاح، دوّر في الإعدادات على Auto-start '
+        'أو Background restrictions وخلي جارفيس مسموح.';
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            value: _on,
+            onChanged: (bool v) async {
+              await widget.a.setAutostart(v);
+              await _load();
+              if (mounted) setState(() => _note = v ? 'اتفعّل — هتقوم لوحده بعد الريستارت' : 'اتقفل');
+            },
+            title: const Text('شغّل جارفيس مع التليفون'),
+            subtitle: const Text('بيحتاج إذن البطارية عشان النظام ما يقفلهوش'),
+          ),
+          Row(children: <Widget>[
+            Icon(_exempt ? Icons.check_circle : Icons.warning_amber,
+                size: 18, color: _exempt ? Colors.greenAccent : kAmber),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                _exempt
+                    ? 'البطارية مش بتحدّ جارفيس'
+                    : 'النظام ممكن يقفل جارفيس عشان البطارية — محتاج إذن',
+                style: TextStyle(
+                    color: _exempt ? Colors.greenAccent : kAmber, fontSize: 12),
+              ),
+            ),
+            if (!_exempt)
+              TextButton(
+                onPressed: () async {
+                  await widget.a.requestBatteryExempt();
+                  await _load();
+                },
+                child: const Text('اسمح'),
+              ),
+          ]),
+          const SizedBox(height: 6),
+          OutlinedButton(
+            onPressed: () async {
+              final String b = await widget.a.openAutostartSettings();
+              if (mounted) setState(() {
+                _brand = b;
+                _note = _brandHint(b);
+              });
+            },
+            child: const Text('افتح إعدادات التشغيل التلقائي'),
+          ),
+          if (_brand.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text('التليفون: $_brand',
+                  style: const TextStyle(color: Colors.white38, fontSize: 11)),
+            ),
+          if (_note.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Text(_note,
+                  style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.6)),
+            ),
+          const SizedBox(height: 6),
+          const Text(
+            'بصراحة: الخدمة بتفضل شغالة والإشعار بيبان، لكن السمع الفعلي بكلمة التنبيه '
+            'بيحصل والتطبيق مفتوح. الاستماع في الخلفية محتاج شغل زيادة، ومش هقول إنه شغال '
+            'قبل ما يتجرّب على تليفونك.',
+            style: TextStyle(color: Colors.white38, fontSize: 12, height: 1.6),
+          ),
+        ],
+      );
+}

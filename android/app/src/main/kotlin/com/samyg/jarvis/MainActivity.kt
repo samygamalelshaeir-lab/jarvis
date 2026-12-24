@@ -90,6 +90,31 @@ class MainActivity : FlutterActivity() {
                         "captureFrame" -> result.success(captureFrame())
                         "detectFace" -> result.success(detectFace())
                         "detectHand" -> result.success(detectHand())
+                        "setAutostart" -> {
+                            val on = call.argument<Boolean>("on") ?: false
+                            JarvisService.setEnabled(this, on)
+                            if (on) JarvisService.start(this) else JarvisService.stop(this)
+                            result.success(true)
+                        }
+                        "autostartEnabled" -> result.success(JarvisService.isEnabled(this))
+                        "batteryExempt" -> {
+                            val pm = getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
+                            result.success(pm.isIgnoringBatteryOptimizations(packageName))
+                        }
+                        "requestBatteryExempt" -> {
+                            try {
+                                val i = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                                i.data = android.net.Uri.parse("package:$packageName")
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(i)
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
+                        "openAutostartSettings" -> {
+                            result.success(openAutostartSettings())
+                        }
                         "openSpeechSettings" -> {
                             try {
                                 val i = Intent(android.provider.Settings.ACTION_VOICE_INPUT_SETTINGS)
@@ -477,6 +502,65 @@ class MainActivity : FlutterActivity() {
         } finally {
             try { ar?.release() } catch (e: Exception) {}
         }
+    }
+
+    /// إعدادات التشغيل التلقائي لكل شركة. أندرويد مش بيوحّدها، فبنفتح
+    /// اللي بنعرفه وبنرجع الاسم عشان التطبيق يقول للمستخدم يعمل إيه.
+    private fun openAutostartSettings(): String {
+        val brand = Build.MANUFACTURER.lowercase()
+        val candidates = mutableListOf<Intent>()
+        when {
+            brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco") -> {
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.permcenter.autostart.AutoStartManagementActivity")))
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.miui.securitycenter",
+                    "com.miui.powercenter.PowerSettings")))
+            }
+            brand.contains("samsung") -> {
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.samsung.android.lool",
+                    "com.samsung.android.sm.ui.battery.BatteryActivity")))
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.samsung.android.forest",
+                    "com.samsung.android.forest.settings.BatterySettings")))
+            }
+            brand.contains("huawei") || brand.contains("honor") -> {
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity")))
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.huawei.systemmanager",
+                    "com.huawei.systemmanager.optimize.process.ProtectActivity")))
+            }
+            brand.contains("oppo") || brand.contains("realme") || brand.contains("oneplus") -> {
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.coloros.safecenter",
+                    "com.coloros.safecenter.permission.startup.StartupAppListActivity")))
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.oplus.safecenter",
+                    "com.oplus.safecenter.startupapp.StartupAppListActivity")))
+            }
+            brand.contains("vivo") || brand.contains("iqoo") -> {
+                candidates.add(Intent().setComponent(android.content.ComponentName(
+                    "com.vivo.permissionmanager",
+                    "com.vivo.permissionmanager.activity.BgStartUpManagerActivity")))
+            }
+        }
+        candidates.add(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = android.net.Uri.parse("package:$packageName")
+        })
+        for (i in candidates) {
+            try {
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                return brand
+            } catch (e: Exception) {
+                continue
+            }
+        }
+        return brand
     }
 
     private fun torch(on: Boolean): Boolean {
