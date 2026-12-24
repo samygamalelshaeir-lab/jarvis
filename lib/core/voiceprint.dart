@@ -192,6 +192,11 @@ class Voiceprint {
 /// عشان مفيش بلجن زيادة تتحمل مع التطبيق.
 class VoiceCapture {
   static const MethodChannel _ch = MethodChannel('jarvis/native');
+  static const EventChannel _level = EventChannel('jarvis/level');
+
+  /// مستوى الصوت الحقيقي (0 لـ1) أثناء التسجيل — من نفس الميكروفون اللي بيسجل.
+  static Stream<double> levels() =>
+      _level.receiveBroadcastStream().map((dynamic e) => (e as num).toDouble());
 
   static Future<Int16List> record(Duration d) async {
     try {

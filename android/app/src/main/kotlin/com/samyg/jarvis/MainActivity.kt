@@ -42,6 +42,15 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "jarvis/level")
+            .setStreamHandler(object : EventChannel.StreamHandler {
+                override fun onListen(args: Any?, sink: EventChannel.EventSink?) {
+                    levelSink = sink
+                }
+                override fun onCancel(args: Any?) {
+                    levelSink = null
+                }
+            })
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "jarvis/hand")
             .setStreamHandler(object : EventChannel.StreamHandler {
                 override fun onListen(args: Any?, sink: EventChannel.EventSink?) {
@@ -230,6 +239,8 @@ class MainActivity : FlutterActivity() {
     private var handLandmarker: HandLandmarker? = null
     private var liveLandmarker: HandLandmarker? = null
     private var handSink: EventChannel.EventSink? = null
+    private var levelSink: EventChannel.EventSink? = null
+    private val levelHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var cameraProvider: ProcessCameraProvider? = null
     private val analysisExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -550,9 +561,20 @@ class MainActivity : FlutterActivity() {
             ar.startRecording()
             var read = 0
             while (read < want) {
+                val before = read
                 val r = ar.read(buf, read, want - read)
                 if (r <= 0) break
                 read += r
+                // مستوى الصوت الحقيقي أثناء التسجيل عشان المستخدم يشوف إن الميكروفون سامعه.
+                var sum = 0.0
+                for (i in before until read) {
+                    val v = buf[i].toDouble() / 32768.0
+                    sum += v * v
+                }
+                val n = (read - before).coerceAtLeast(1)
+                val rms = kotlin.math.sqrt(sum / n)
+                val level = (rms * 6.0).coerceIn(0.0, 1.0)
+                levelHandler.post { levelSink?.success(level) }
             }
             ar.stop()
             val out = ByteArray(read * 2)

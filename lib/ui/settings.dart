@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -431,52 +433,147 @@ class EnrollScreen extends StatefulWidget {
 }
 
 class _EnrollScreenState extends State<EnrollScreen> {
-  final List<List<double>> _samples = <List<double>>[];
-  String _msg = 'اضغط وسجّل جملة قصيرة، ٣ مرات.';
-  bool _busy = false;
+  /// الجمل التلاتة اللي المستخدم اتبلغ إنه هيقراها — بالنص من غير تغيير.
+  static const List<String> phrases = <String>[
+    'أنا سامي، وجارفيس بيتكلم معايا',
+    'افتح التطبيق وقولولي الساعة كام',
+    'الجو النهاردة حلو وأنا رايح الكلية',
+  ];
 
-  Future<void> _record() async {
-    setState(() {
-      _busy = true;
-      _msg = 'بسجل ٣ ثواني... اتكلم عادي';
-    });
-    try {
-      final Int16List pcm = await _capture();
-      final List<double> e = Voiceprint.embed(pcm);
-      if (e.isEmpty) {
-        setState(() {
-          _busy = false;
-          _msg = 'مفيش صوت واضح، جرب تاني.';
-        });
-        return;
-      }
-      _samples.add(e);
-      if (_samples.length >= 3) {
-        final List<double> avg = Voiceprint.average(_samples);
-        await Store.setVoiceprint(avg);
-        await widget.a.refreshFlags();
-        setState(() {
-          _busy = false;
-          _msg = 'اتسجلت بصمة صوتك (${_samples.length} عينات).';
-        });
-      } else {
-        setState(() {
-          _busy = false;
-          _msg = 'تمام، فاضل ${3 - _samples.length}.';
-        });
-      }
-    } catch (e) {
+  final List<List<double>> _samples = <List<double>>[];
+  int _index = 0;
+  double _level = 0;
+  bool _busy = false;
+  String _msg = 'دوس «سجّل الجملة» واقرا اللي على الشاشة.';
+  String _enrolledAt = '';
+  bool _has = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  Future<void> _load() async {
+    final bool has = await Store.hasVoiceprint();
+    final String at = await Store.str(Store.kVoiceprintAt, '');
+    if (mounted) {
       setState(() {
-        _busy = false;
-        _msg = 'فشل التسجيل: $e';
+        _has = has;
+        _enrolledAt = at;
       });
     }
   }
 
-  Future<Int16List> _capture() async => VoiceCapture.record(const Duration(seconds: 3));
+  Future<void> _record() async {
+    if (_busy) return;
+    setState(() {
+      _busy = true;
+      _level = 0;
+      _msg = 'بسجل... اقرا الجملة بصوتك العادي';
+    });
+    StreamSubscription<double>? sub;
+    try {
+      sub = VoiceCapture.levels().listen((double v) {
+        if (mounted) setState(() => _level = v.clamp(0.0, 1.0));
+      });
+    } catch (_) {}
+
+    Int16List pcm = Int16List(0);
+    try {
+      pcm = await VoiceCapture.record(const Duration(seconds: 3));
+    } finally {
+      await sub?.cancel();
+    }
+    if (mounted) setState(() => _level = 0);
+
+    if (pcm.isEmpty) {
+      setState(() {
+        _busy = false;
+        _msg = 'مفيش صوت خالص. اتأكد إن الميكروفون مسموح وجرب تاني.';
+      });
+      return;
+    }
+    double sum = 0;
+    int clipped = 0;
+    for (int i = 0; i < pcm.length; i++) {
+      final double v = pcm[i] / 32768.0;
+      sum += v * v;
+      if (v.abs() > 0.98) clipped++;
+    }
+    final double rms = math.sqrt(sum / pcm.length);
+    if (rms < 0.012) {
+      setState(() {
+        _busy = false;
+        _msg = 'الصوت واطي أوي. قرّب من الميكروفون واقرا بصوت أعلى شوية.';
+      });
+      return;
+    }
+    if (clipped > pcm.length * 0.2) {
+      setState(() {
+        _busy = false;
+        _msg = 'الصوت عالي أوي وبينزل مشوّش. ابعد عن الميكروفون شوية وجرب تاني.';
+      });
+      return;
+    }
+    final List<double> emb = Voiceprint.embed(pcm);
+    if (emb.isEmpty) {
+      setState(() {
+        _busy = false;
+        _msg = 'الصوت مش واضح كفاية. جرب تقرا الجملة كاملة.';
+      });
+      return;
+    }
+    for (final List<double> prev in _samples) {
+      final double sim = Voiceprint.cosine(emb, prev);
+      if (sim < 0.55) {
+        setState(() {
+          _busy = false;
+          _msg = 'العينة دي مش زي اللي قبلها (تشابه ${(sim * 100).toStringAsFixed(0)}%). '
+              'اقرا نفس الجملة بهدوء في مكان أهدى وجرب تاني.';
+        });
+        return;
+      }
+    }
+
+    _samples.add(emb);
+    if (_samples.length >= phrases.length) {
+      await Store.setVoiceprint(Voiceprint.average(_samples));
+      final String now =
+          DateTime.now().toIso8601String().substring(0, 16).replaceAll('T', ' ');
+      await Store.setStr(Store.kVoiceprintAt, now);
+      await widget.a.refreshFlags();
+      setState(() {
+        _busy = false;
+        _index = phrases.length;
+        _has = true;
+        _enrolledAt = now;
+        _msg = 'خلصت. بصمة صوتك اتسجلت ومحفوظة مشفّرة على الموبايل بس.';
+      });
+    } else {
+      setState(() {
+        _busy = false;
+        _index = _samples.length;
+        _msg = 'تمام (${_samples.length}/${phrases.length}). الجملة اللي بعدها.';
+      });
+    }
+  }
+
+  Future<void> _delete() async {
+    await Store.clearSecret(Store.kVoiceprint);
+    await Store.setStr(Store.kVoiceprintAt, '');
+    await widget.a.refreshFlags();
+    setState(() {
+      _samples.clear();
+      _index = 0;
+      _has = false;
+      _enrolledAt = '';
+      _msg = 'اتمسحت. جارفيس مش هيتحقق من صوتك تاني لحد ما تسجل من جديد.';
+    });
+  }
 
   final List<List<double>> _faces = <List<double>>[];
-  String _faceMsg = 'بص للكاميرا واضغط "سجّل وشك" ٣ مرات.';
+  String _faceMsg = 'بص للكاميرا واضغط «سجّل وشك» ٣ مرات.';
 
   Future<void> _enrollFace() async {
     setState(() => _faceMsg = 'ببص... خلي وشك في النص');
@@ -499,52 +596,112 @@ class _EnrollScreenState extends State<EnrollScreen> {
     }
   }
 
-  @override
-  Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: const Text('بصمة الصوت'), backgroundColor: const Color(0xFF03070E)),
-        body: Padding(
-          padding: const EdgeInsets.all(20),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              const Text(
-                'بصمة الصوت دي تحقق من المتحدث، مش أمان. '
-                'تقليد كويس للصوت ممكن يعديها. لو عايز حماية أكتر فعّل الـPIN من الإعدادات.',
-                style: TextStyle(color: Colors.white70, height: 1.6),
-              ),
-              const SizedBox(height: 24),
-              Text(_msg, style: const TextStyle(color: kCyan, fontSize: 16)),
-              const SizedBox(height: 24),
-              FilledButton(
-                onPressed: _busy ? null : _record,
-                child: Text(_samples.length >= 3 ? 'خلصت' : 'سجّل عينة'),
-              ),
-              const Spacer(),
-              const Divider(height: 40),
-              const Text('الوش', style: TextStyle(color: kCyan, fontSize: 16)),
-              const SizedBox(height: 8),
-              const Text(
-                'التعرف على الوش تسهيل مش أمان: بيتأثر بالإضاءة والنظارة والزاوية، '
-                'وبيتقدر يتخطى بصورة. عشان كده هو اختياري وممكن تقفله.',
-                style: TextStyle(color: Colors.white70, height: 1.6),
-              ),
-              const SizedBox(height: 12),
-              Text(_faceMsg, style: const TextStyle(color: kAmber, fontSize: 15)),
-              const SizedBox(height: 12),
-              FilledButton(
-                onPressed: _enrollFace,
-                child: const Text('سجّل وشك'),
-              ),
-              Text('عينات الوش: ${_faces.length}/3',
-                  style: const TextStyle(color: Colors.white38)),
-            ],
+  Widget _meter() => Container(
+        height: 14,
+        decoration: BoxDecoration(
+          color: Colors.white10,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: FractionallySizedBox(
+          alignment: Alignment.centerRight,
+          widthFactor: _level.clamp(0.02, 1.0),
+          child: Container(
+            decoration: BoxDecoration(
+              color: _level > 0.85 ? kAmber : kCyan,
+              borderRadius: BorderRadius.circular(8),
+            ),
           ),
         ),
       );
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+        appBar: AppBar(
+            title: const Text('بصمة الصوت'),
+            backgroundColor: const Color(0xFF03070E)),
+        body: ListView(
+          padding: const EdgeInsets.all(20),
+          children: <Widget>[
+            const Text(
+              'بصمة الصوت دي تحقق من المتحدث، مش أمان: تسجيل لصوتك ممكن يعديها، '
+              'والصوت بيتغير مع الزكام والضوضاء. هي راحة (إنه يسمعك انت مش التليفزيون) '
+              'ومش حماية. صوتك مابيسيبش الموبايل ومابيتبعتش لأي حتة.',
+              style: TextStyle(color: Colors.white70, height: 1.6),
+            ),
+            const SizedBox(height: 18),
+            if (_has && _samples.isEmpty) ...<Widget>[
+              Text('بصمة صوت مسجلة${_enrolledAt.isEmpty ? '' : ' — $_enrolledAt'}',
+                  style: const TextStyle(color: Colors.greenAccent, fontSize: 15)),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: _delete,
+                icon: const Icon(Icons.delete_outline, color: kRed, size: 18),
+                label: const Text('امسح بصمة الصوت',
+                    style: TextStyle(color: kRed, fontSize: 13)),
+              ),
+              const SizedBox(height: 16),
+            ],
+            if (!_has || _samples.isNotEmpty) ...<Widget>[
+              Text('الجملة ${_index + 1} من ${phrases.length}',
+                  style: const TextStyle(color: Colors.white38, fontSize: 12)),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
+                decoration: BoxDecoration(
+                  color: kCyan.withValues(alpha: 0.06),
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: kCyan.withValues(alpha: 0.35)),
+                ),
+                child: Text(
+                  _index < phrases.length ? phrases[_index] : phrases.last,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 22,
+                      height: 1.7,
+                      fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(height: 14),
+              _meter(),
+              const SizedBox(height: 6),
+              const Text(
+                  'المستوى ده من الميكروفون نفسه — لو مش بيتحرك، الميكروفون مش سامعك.',
+                  style: TextStyle(color: Colors.white38, fontSize: 11)),
+              const SizedBox(height: 14),
+              Text(_msg,
+                  style: const TextStyle(color: kCyan, fontSize: 15, height: 1.6)),
+              const SizedBox(height: 12),
+              FilledButton(
+                onPressed: _busy ? null : _record,
+                child: Text(_busy ? 'بسجل...' : 'سجّل الجملة'),
+              ),
+              const SizedBox(height: 6),
+              Text('عينات: ${_samples.length}/${phrases.length}',
+                  style: const TextStyle(color: Colors.white38, fontSize: 12)),
+            ],
+            const Divider(height: 40),
+            const Text('الوش', style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 8),
+            const Text(
+              'التعرف على الوش تسهيل مش أمان: بيتأثر بالإضاءة والنظارة والزاوية، '
+              'وبيتقدر يتخطى بصورة. عشان كده هو اختياري وممكن تقفله.',
+              style: TextStyle(color: Colors.white70, height: 1.6),
+            ),
+            const SizedBox(height: 12),
+            Text(_faceMsg, style: const TextStyle(color: kAmber, fontSize: 15)),
+            const SizedBox(height: 12),
+            FilledButton(
+              onPressed: _enrollFace,
+              child: const Text('سجّل وشك'),
+            ),
+            Text('عينات الوش: ${_faces.length}/3',
+                style: const TextStyle(color: Colors.white38)),
+          ],
+        ),
+      );
 }
-
-
-
 
 class _AutostartSection extends StatefulWidget {
   final Assistant a;

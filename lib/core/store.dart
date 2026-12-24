@@ -127,4 +127,5 @@ class Store {
   static const String kOwnerName = 'owner_name';
   static const String kPendingName = 'pending_name_ask';
   static const String kBgListen = 'bg_listen';
+  static const String kVoiceprintAt = 'voiceprint_at';
 }
