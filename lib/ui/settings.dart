@@ -328,13 +328,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
         body: ListView(
           padding: const EdgeInsets.all(18),
           children: <Widget>[
-            const Text('مفتاح اختياري: Gemini (Google AI Studio)',
+            const Text('المفتاح (اختياري)',
                 style: TextStyle(color: kCyan, fontSize: 16)),
             const SizedBox(height: 4),
             const Text(
-                'اختياري تماماً. اللي بيضيفه: يفهم جمل مفتوحة وأسئلة عامة. '
-                'من غيره جارفيس شغال: الوقت، المنبه، المؤقت، الملاحظات، الحساب، فتح التطبيقات، الكشاف، الصوت، البطارية، الواي فاي والبلوتوث.',
+                'من غير مفتاح جارفيس شغال: الوقت، المنبه، المؤقت، الملاحظات، الحساب، '
+                'فتح التطبيقات، الكشاف، الصوت، البطارية، الواي فاي والبلوتوث. '
+                'وبمفتاح، بيفهم أي سؤال وأي جملة.',
                 style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.6)),
+            const SizedBox(height: 4),
+            InkWell(
+              onTap: () async {
+                try {
+                  await const MethodChannel('jarvis/native')
+                      .invokeMethod<bool>('openUrl', <String, dynamic>{
+                    'url': 'https://aistudio.google.com/apikey',
+                  });
+                } catch (_) {}
+              },
+              child: const Text(
+                'تجيب المفتاح من Google AI Studio (Gemini API key)',
+                style: TextStyle(
+                    color: kCyan, fontSize: 12, height: 1.6, decoration: TextDecoration.underline),
+              ),
+            ),
             const SizedBox(height: 8),
             TextField(
               controller: _key,

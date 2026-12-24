@@ -630,9 +630,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
       // من غير مفتاح: لو الأمر مش من الأوامر المحلية، بنقول الحقيقة بالعربي
       // بدل ما نقول "مش فهمت" ونسيبه يفتكر إن التطبيق باظ.
       if (unknown) {
-        const String msg = 'مش عارف أعمل ده لوحدي لسه. أقدر أقولك الوقت والتاريخ، '
-            'أضبط منبه أو مؤقت، أكتب ملاحظة، أحسب، أفتح تطبيق، أشغل الكشاف، '
-            'أظبط الصوت، أفتح الواي فاي أو البلوتوث، وأقولك البطارية.';
+        const String msg = 'محتاج المفتاح مرة واحدة وأنا أرد على أي حاجة.';
         reply = msg;
         statusAr = msg;
         phase = Phase.speaking;
@@ -756,7 +754,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
     notifyListeners();
     final String? key = await Store.secret(Store.kGeminiKey);
     if (key == null || key.trim().isEmpty) {
-      reply = 'وصف الصور محتاج مفتاح اختياري في الإعدادات. من غيره مش بشوف صور.';
+      reply = 'محتاج المفتاح مرة واحدة وأنا أقولك اللي في الصورة.';
       statusAr = reply;
       phase = Phase.speaking;
       notifyListeners();
@@ -839,13 +837,9 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
           LatencyLog.i.add(Stage.brain, b.ms);
           answer = b.text;
           ok = true;
-          if (!b.fromModel) {
-            answer = '$answer (ده كلام التطبيق مش الموديل)';
-          }
         }
       } else {
-        answer = 'مش عارف أعمل ده لوحدي لسه. جرب تقولي حاجة من اللي بعرفها: '
-            'الوقت، منبه، مؤقت، ملاحظة، حسبة، أو افتح تطبيق.';
+        answer = 'محتاج المفتاح مرة واحدة وأنا أرد على أي حاجة.';
       }
     } else if (!ok && answer.isNotEmpty) {
       // فشل التنفيذ: بنقول الحقيقة

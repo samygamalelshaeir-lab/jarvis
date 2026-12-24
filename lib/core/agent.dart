@@ -134,14 +134,14 @@ ${Persona.systemPrompt}
   }
 
   static String errorFor(int status) {
-    if (status == 400) return 'الموديل مش فاهم الطلب (400). جرّب تصيغها تاني.';
+    if (status == 400) return 'مش فهمت الطلب. جرّب تصيغها تاني.';
     if (status == 401 || status == 403) {
       return 'المفتاح مرفوض ($status). راجع المفتاح في الإعدادات.';
     }
-    if (status == 404) return 'الموديل مش موجود على حسابك (404).';
-    if (status == 429) return 'حد الطلبات خلص (429). استنى شوية وجرب تاني.';
-    if (status >= 500) return 'خدمة الموديل واقعة دلوقتي ($status).';
-    return 'رد غريب من الموديل ($status) وأنا مش عارف السبب.';
+    if (status == 404) return 'مش لاقي حاجة ترد على السؤال ده دلوقتي. جرّب تاني.';
+    if (status == 429) return 'الطلبات كتير دلوقتي. استنى دقيقة وجرب تاني.';
+    if (status >= 500) return 'الخدمة واقعة دلوقتي. جرّب تاني بعد شوية.';
+    return 'حصلت مشكلة مش متوقعة ($status). جرّب تاني.';
   }
 
   static Future<AgentStep> plan({
@@ -234,8 +234,6 @@ ${Persona.systemPrompt}
   }) async {
     final List<String> chain = await modelChain(apiKey: apiKey, preferred: model);
     http.Response? ok;
-    int lastStatus = 0;
-    String lastModel = model;
     for (final String id in chain) {
       try {
         final http.Response r = await http
@@ -251,8 +249,6 @@ ${Persona.systemPrompt}
           heal(id, model);
           break;
         }
-        lastStatus = r.statusCode;
-        lastModel = id;
         // 404 = الموديل مش موجود، 429/5xx = مشغول أو وقع دلوقتي: نجرب اللي بعده.
         // 400/401/403 = مشكلة حقيقية في الطلب أو المفتاح: نوقف ونقول السبب.
         final bool retryable = r.statusCode == 404 ||
@@ -263,15 +259,14 @@ ${Persona.systemPrompt}
         }
       } catch (e) {
         return AgentStep(
-            error: 'مش قادر أوصل للموديل. اتأكد من النت.',
+            error: 'مش قادر أوصل. اتأكد من النت.',
             ms: sw.elapsedMilliseconds);
       }
     }
     final http.Response? r = ok;
     if (r == null) {
       return AgentStep(
-          error: 'جربت ${chain.length} موديل وكلهم مش موجودين على الحساب '
-              '(آخر واحد $lastModel: $lastStatus).',
+          error: 'مش قادر أرد على ده دلوقتي. جرّب تاني.',
           ms: sw.elapsedMilliseconds);
     }
     {
@@ -279,13 +274,13 @@ ${Persona.systemPrompt}
           jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       final List<dynamic>? cands = j['candidates'] as List<dynamic>?;
       if (cands == null || cands.isEmpty) {
-        return AgentStep(error: 'الموديل مردش بحاجة.', ms: sw.elapsedMilliseconds);
+        return AgentStep(error: 'مفيش رد. جرّب تاني.', ms: sw.elapsedMilliseconds);
       }
       final Map<String, dynamic>? content =
           (cands.first as Map<String, dynamic>)['content'] as Map<String, dynamic>?;
       final List<dynamic>? parts = content?['parts'] as List<dynamic>?;
       if (parts == null) {
-        return AgentStep(error: 'الموديل مردش بحاجة.', ms: sw.elapsedMilliseconds);
+        return AgentStep(error: 'مفيش رد. جرّب تاني.', ms: sw.elapsedMilliseconds);
       }
       final StringBuffer sb = StringBuffer();
       for (final dynamic p in parts) {
@@ -298,7 +293,7 @@ ${Persona.systemPrompt}
               : <String, dynamic>{};
           if (JarvisTools.byName(name) == null) {
             return AgentStep(
-                error: 'الموديل طلب أداة مش موجودة ($name)، ومانفذتش حاجة.',
+                error: 'الأداة «$name» مش موجودة، ومانفذتش حاجة.',
                 ms: sw.elapsedMilliseconds);
           }
           final String sig = (p['thoughtSignature'] ?? '').toString();
@@ -310,7 +305,7 @@ ${Persona.systemPrompt}
       }
       final String text = sb.toString().trim();
       if (text.isEmpty) {
-        return AgentStep(error: 'الموديل مردش بحاجة.', ms: sw.elapsedMilliseconds);
+        return AgentStep(error: 'مفيش رد. جرّب تاني.', ms: sw.elapsedMilliseconds);
       }
       return AgentStep(text: text, ms: sw.elapsedMilliseconds);
     }

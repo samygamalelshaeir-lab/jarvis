@@ -124,6 +124,18 @@ class MainActivity : FlutterActivity() {
                             JarvisService.uiBackground(this)
                             result.success(true)
                         }
+                        "openUrl" -> {
+                            val u = call.argument<String>("url") ?: ""
+                            try {
+                                if (u.isNotEmpty()) {
+                                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))
+                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                    result.success(true)
+                                } else result.success(false)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
                         "diag" -> result.success(diagMap())
                         "selfTest" -> {
                             runSelfTest()
