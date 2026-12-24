@@ -26,6 +26,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _confirm = true;
   bool _hasKey = false;
   String _folder = '';
+  String _gender = 'female';
+  String _voiceName = '';
+  double _rate = 0.5;
+  double _pitch = 1.0;
   String _saved = '';
 
   @override
@@ -45,6 +49,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final bool fp = await Store.hasFaceprint();
     final bool hm = await Store.flag(Store.kHandMode, false);
     final String folder = await Store.str(Store.kFolderName, '');
+    final String gender = await Store.str(Store.kVoiceGender, 'female');
+    final String vname = await Store.str(Store.kVoiceName, '');
+    final double rate = await Store.dbl(Store.kRate, 0.5);
+    final double pitch = await Store.dbl(Store.kPitch, 1.0);
+    await widget.a.loadVoices();
     if (!mounted) return;
     setState(() {
       _hasKey = k != null && k.isNotEmpty;
@@ -57,6 +66,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _faceMode = fm && fp;
       _handMode = hm;
       _folder = folder;
+      _gender = gender;
+      _voiceName = vname;
+      _rate = rate;
+      _pitch = pitch;
     });
   }
 
@@ -73,6 +86,45 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
     await Store.setStr(Store.kFolderName, n);
     if (mounted) setState(() => _folder = n);
+  }
+
+  String _voiceLabel(Map<String, String> v) {
+    final String g = (v['gender'] ?? '').toLowerCase();
+    final String name = v['name'] ?? '';
+    final bool fem = g == 'female' ||
+        (g.isEmpty &&
+            const <String>['sana', 'laila', 'hala', 'salma', 'maryam', 'nour', 'nora', 'sara', 'amina', 'zariyah', 'hoda', 'soha', 'f00', 'smtf']
+                .any(name.toLowerCase().contains));
+    final bool masc = g == 'male' ||
+        (g.isEmpty &&
+            const <String>['shakir', 'hamed', 'naayf', 'omar', 'ali', 'm00', 'smtm']
+                .any(name.toLowerCase().contains));
+    final String tag = fem ? ' · أنثى' : (masc ? ' · ذكر' : '');
+    return '$name$tag';
+  }
+
+  Future<void> _setGender(String g) async {
+    setState(() => _gender = g);
+    await Store.setStr(Store.kVoiceGender, g);
+    await Store.setStr(Store.kVoiceName, '');
+    _voiceName = '';
+    await widget.a.applyVoiceSettings();
+  }
+
+  Future<void> _setVoice(Map<String, String> v) async {
+    setState(() => _voiceName = v['name'] ?? '');
+    await Store.setStr(Store.kVoiceName, v['name'] ?? '');
+    await widget.a.applyVoiceSettings();
+  }
+
+  Future<void> _setRate(double v) async {
+    await Store.setDbl(Store.kRate, v);
+    await widget.a.applyVoiceSettings();
+  }
+
+  Future<void> _setPitch(double v) async {
+    await Store.setDbl(Store.kPitch, v);
+    await widget.a.applyVoiceSettings();
   }
 
   Future<void> _save() async {
@@ -99,8 +151,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         body: ListView(
           padding: const EdgeInsets.all(18),
           children: <Widget>[
-            const Text('مفتاح الذكاء (Google AI Studio / Gemini)',
+            const Text('مفتاح اختياري: Gemini (Google AI Studio)',
                 style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 4),
+            const Text(
+                'اختياري تماماً. اللي بيضيفه: يفهم جمل مفتوحة وأسئلة عامة. '
+                'من غيره جارفيس شغال: الوقت، المنبه، المؤقت، الملاحظات، الحساب، فتح التطبيقات، الكشاف، الصوت، البطارية، الواي فاي والبلوتوث.',
+                style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.6)),
             const SizedBox(height: 8),
             TextField(
               controller: _key,
@@ -120,6 +177,92 @@ class _SettingsScreenState extends State<SettingsScreen> {
               controller: _model,
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(labelText: 'اسم الموديل'),
+            ),
+            const Divider(height: 32),
+            const Text('الصوت', style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 6),
+            Row(children: <Widget>[
+              ChoiceChip(
+                label: const Text('صوت أنثى'),
+                selected: _gender != 'male',
+                onSelected: (bool _) => _setGender('female'),
+              ),
+              const SizedBox(width: 10),
+              ChoiceChip(
+                label: const Text('صوت ذكر'),
+                selected: _gender == 'male',
+                onSelected: (bool _) => _setGender('male'),
+              ),
+            ]),
+            const SizedBox(height: 8),
+            if (widget.a.arabicVoices.isEmpty)
+              const Text(
+                'مفيش صوت عربي متسطّب على الموبايل، فجارفيس بيرد بالكتابة بس. '
+                'نزّل صوت عربي من إعدادات النظام.',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6),
+              )
+            else ...<Widget>[
+              if (widget.a.arabicVoices.length == 1)
+                const Text(
+                  'عندك صوت عربي واحد بس على الموبايل. لو عايز صوت تاني (أنثى مثلاً) '
+                  'نزّله من إعدادات النظام.',
+                  style: TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6),
+                ),
+              const SizedBox(height: 4),
+              for (final Map<String, String> v in widget.a.arabicVoices)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(_voiceLabel(v),
+                      style: const TextStyle(color: Colors.white, fontSize: 14)),
+                  subtitle: Text(v['locale'] ?? '',
+                      style: const TextStyle(color: Colors.white38, fontSize: 11)),
+                  leading: Icon(
+                    (_voiceName.isEmpty
+                            ? widget.a.activeVoiceName == v['name']
+                            : _voiceName == v['name'])
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_off,
+                    color: kCyan,
+                    size: 18,
+                  ),
+                  trailing: IconButton(
+                    icon: const Icon(Icons.play_arrow, color: kCyan, size: 20),
+                    onPressed: () => widget.a.previewVoice(
+                        v['name'] ?? '', v['locale'] ?? 'ar-EG'),
+                  ),
+                  onTap: () => _setVoice(v),
+                ),
+            ],
+            const SizedBox(height: 6),
+            TextButton.icon(
+              onPressed: () => widget.a.openTtsSettings(),
+              icon: const Icon(Icons.download, color: kCyan, size: 18),
+              label: const Text('نزّل أصوات عربية تانية',
+                  style: TextStyle(color: kCyan, fontSize: 13)),
+            ),
+            const SizedBox(height: 8),
+            Text('سرعة الكلام  ${_rate.toStringAsFixed(2)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 13)),
+            Slider(
+              value: _rate,
+              min: 0.3,
+              max: 0.9,
+              divisions: 12,
+              activeColor: kCyan,
+              onChanged: (double v) => setState(() => _rate = v),
+              onChangeEnd: (double v) => _setRate(v),
+            ),
+            Text('نبرة الصوت  ${_pitch.toStringAsFixed(2)}',
+                style: const TextStyle(color: Colors.white70, fontSize: 13)),
+            Slider(
+              value: _pitch,
+              min: 0.7,
+              max: 1.3,
+              divisions: 12,
+              activeColor: kCyan,
+              onChanged: (double v) => setState(() => _pitch = v),
+              onChangeEnd: (double v) => _setPitch(v),
             ),
             const Divider(height: 32),
             ListTile(

@@ -92,6 +92,37 @@ class MainActivity : FlutterActivity() {
                         "captureFrame" -> result.success(captureFrame())
                         "detectFace" -> result.success(detectFace())
                         "detectHand" -> result.success(detectHand())
+                        "listVoices" -> listVoices(result)
+                        "openWifiSettings" -> {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_WIFI_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
+                        "openBluetoothSettings" -> {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
+                        "findContact" -> result.success(findContact(call.argument<String>("name") ?: ""))
+                        "sms" -> {
+                            val num = call.argument<String>("number") ?: ""
+                            try {
+                                startActivity(Intent(Intent.ACTION_SENDTO,
+                                    Uri.parse("smsto:" + Uri.encode(num)))
+                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                result.success(true)
+                            } catch (e: Exception) {
+                                result.success(false)
+                            }
+                        }
                         "openTtsSettings" -> {
                             try {
                                 startActivity(Intent("com.android.settings.TTS_SETTINGS")
@@ -519,6 +550,71 @@ class MainActivity : FlutterActivity() {
             return ByteArray(0)
         } finally {
             try { ar?.release() } catch (e: Exception) {}
+        }
+    }
+
+    /// دور على جهة اتصال بالاسم. لو الإذن مش متاح بنطلبه وبنرجع null
+    /// والتطبيق بيقول للمستخدم إنه مش لاقي — مفيش تخمين.
+    private fun findContact(name: String): String? {
+        val q = name.trim()
+        if (q.isEmpty()) return null
+        if (Build.VERSION.SDK_INT >= 23 &&
+            checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.READ_CONTACTS), 6161)
+            return null
+        }
+        return try {
+            val uri = android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI
+            val proj = arrayOf(
+                android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER)
+            contentResolver.query(uri, proj, null, null, null)?.use { c ->
+                var best: String? = null
+                while (c.moveToNext()) {
+                    val n = c.getString(0) ?: continue
+                    val num = c.getString(1) ?: continue
+                    val nn = norm(n)
+                    if (nn == norm(q)) return num.replace(" ", "")
+                    if (best == null && nn.contains(norm(q))) best = num.replace(" ", "")
+                }
+                best
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private var ttsProbe: android.speech.tts.TextToSpeech? = null
+    private var voicesCache: List<Map<String, String>>? = null
+    private var pendingVoices: MethodChannel.Result? = null
+
+    /// بنسأل محرك الصوت عن الأصوات العربية المتسطبة على الجهاز ده.
+    /// الاسم واللغة وخصائص الصوت بترجع زي ما المحرك بيقولها.
+    private fun listVoices(result: MethodChannel.Result) {
+        voicesCache?.let { result.success(it); return }
+        pendingVoices = result
+        if (ttsProbe != null) return
+        ttsProbe = android.speech.tts.TextToSpeech(applicationContext) { status ->
+            val out = ArrayList<Map<String, String>>()
+            if (status == android.speech.tts.TextToSpeech.SUCCESS) {
+                try {
+                    for (v in ttsProbe?.voices ?: emptySet<android.speech.tts.Voice>()) {
+                        val loc = v.locale?.toString() ?: continue
+                        if (!loc.startsWith("ar")) continue
+                        val feats = (v.features ?: emptySet<String>()).joinToString(",").lowercase()
+                        val gender = when {
+                            feats.contains("female") -> "female"
+                            feats.contains("male") -> "male"
+                            else -> ""
+                        }
+                        out.add(mapOf("name" to v.name, "locale" to loc, "gender" to gender))
+                    }
+                } catch (e: Exception) {}
+            }
+            out.sortBy { it["name"] }
+            voicesCache = out
+            pendingVoices?.success(out)
+            pendingVoices = null
         }
     }
 

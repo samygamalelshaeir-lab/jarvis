@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart' hide Actions;
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_tts/flutter_tts.dart';
@@ -22,7 +23,7 @@ import 'voiceprint.dart';
 enum Phase { boot, idle, verifying, listening, thinking, speaking, error }
 
 /// حالة المساعد: idle -> (كلمة التنبيه) -> verifying -> listening -> thinking -> speaking
-class Assistant extends ChangeNotifier {
+class Assistant extends ChangeNotifier with WidgetsBindingObserver {
   Phase phase = Phase.idle;
   String statusAr = 'جاهز';
   String heard = '';
@@ -47,6 +48,9 @@ class Assistant extends ChangeNotifier {
   bool offline = false;
   /// مفيش صوت عربي على الجهاز: الرد بيتكتب على الشاشة بس، وبنقول ده صريح.
   bool ttsMissing = false;
+  /// الأصوات العربية اللي المحرك بيعرضها على الجهاز ده.
+  List<Map<String, String>> arabicVoices = <Map<String, String>>[];
+  String activeVoiceName = '';
   Timer? _netTimer;
   final List<String> log = <String>[];
 
@@ -92,16 +96,124 @@ class Assistant extends ChangeNotifier {
     } catch (e) {
       _sttReady = false;
     }
+    await loadVoices();
+    await applyVoiceSettings();
     voiceprintEnrolled = await Store.hasVoiceprint();
     brainReady = await Store.hasBrain();
     phase = Phase.idle;
     statusAr = _sttReady ? 'قول "${Persona.wakePhrases.first}"' : 'الميكروفون مش متاح';
     notifyListeners();
     if (_sttReady) _startIdleListening();
+    WidgetsBinding.instance.addObserver(this);
     await startFaceWatch();
     await startHandWatch();
     await _checkNetwork();
-    _netTimer = Timer.periodic(const Duration(seconds: 30), (Timer _) => _checkNetwork());
+    // فحص النت كل دقيقة ونص بدل كل ٣٠ ثانية: كل فحص بيفتح راديو الشبكة.
+    _netTimer = Timer.periodic(const Duration(seconds: 90), (Timer _) {
+      if (_busy || phase != Phase.idle) return;
+      _checkNetwork();
+    });
+  }
+
+  /// بنسأل المحرك نفسه عن الأصوات العربية المتسطبة، مش بنفترض.
+  Future<void> loadVoices() async {
+    try {
+      final List<dynamic>? raw =
+          await _cam.invokeMethod<List<dynamic>>('listVoices');
+      final List<Map<String, String>> out = <Map<String, String>>[];
+      for (final dynamic v in raw ?? <dynamic>[]) {
+        if (v is Map) {
+          final String name = (v['name'] ?? '').toString();
+          final String locale = (v['locale'] ?? '').toString();
+          final String gender = (v['gender'] ?? '').toString();
+          if (name.isNotEmpty && locale.startsWith('ar')) {
+            out.add(<String, String>{
+              'name': name,
+              'locale': locale,
+              'gender': gender,
+            });
+          }
+        }
+      }
+      arabicVoices = out;
+      notifyListeners();
+    } catch (_) {
+      arabicVoices = <Map<String, String>>[];
+    }
+  }
+
+  static const List<String> _femaleHints = <String>[
+    'female', 'f00', 'smtf', 'sana', 'laila', 'layla', 'hala', 'salma',
+    'maryam', 'nour', 'nora', 'sara', 'amina', 'zariyah', 'hoda', 'soha',
+    'zeina', 'yasmin', 'rana',
+  ];
+  static const List<String> _maleHints = <String>[
+    'male', 'm00', 'smtm', 'shakir', 'hamed', 'naayf', 'omar', 'ali',
+    'khaled', 'youssef', 'maged',
+  ];
+
+  /// اختيار الصوت بالاسم مش بالترتيب: بنطابق الاسم/الخصائص اللي المحرك بيقولها.
+  Map<String, String>? pickVoice(String gender, {String name = ''}) {
+    if (arabicVoices.isEmpty) return null;
+    if (name.isNotEmpty) {
+      for (final Map<String, String> v in arabicVoices) {
+        if (v['name'] == name) return v;
+      }
+    }
+    final bool wantFemale = gender != 'male';
+    for (final Map<String, String> v in arabicVoices) {
+      final String g = (v['gender'] ?? '').toLowerCase();
+      if (wantFemale && g == 'female') return v;
+      if (!wantFemale && g == 'male') return v;
+    }
+    for (final Map<String, String> v in arabicVoices) {
+      final String n = (v['name'] ?? '').toLowerCase();
+      final bool fem = _femaleHints.any(n.contains);
+      final bool masc = _maleHints.any(n.contains);
+      if (wantFemale && fem && !masc) return v;
+      if (!wantFemale && masc && !fem) return v;
+    }
+    return null;
+  }
+
+  /// بيطبّق الصوت والسرعة والنبرة المحفوظين. لو مفيش صوت مطابق بيسيب الافتراضي.
+  Future<void> applyVoiceSettings() async {
+    final String gender = await Store.str(Store.kVoiceGender, 'female');
+    final String name = await Store.str(Store.kVoiceName, '');
+    final double rate = await Store.dbl(Store.kRate, 0.5);
+    final double pitch = await Store.dbl(Store.kPitch, 1.0);
+    try {
+      await _tts.setSpeechRate(rate);
+      await _tts.setPitch(pitch);
+      final Map<String, String>? v = pickVoice(gender, name: name);
+      if (v != null) {
+        await _tts.setVoice(<String, String>{
+          'name': v['name'] ?? '',
+          'locale': v['locale'] ?? 'ar-EG',
+        });
+        activeVoiceName = v['name'] ?? '';
+      } else {
+        await _tts.setLanguage('ar-EG');
+        activeVoiceName = '';
+      }
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  /// تجربة صوت قبل ما يختاره.
+  Future<void> previewVoice(String name, String locale) async {
+    try {
+      final String gender = await Store.str(Store.kVoiceGender, 'female');
+      final double rate = await Store.dbl(Store.kRate, 0.5);
+      final double pitch = await Store.dbl(Store.kPitch, 1.0);
+      await _tts.setSpeechRate(rate);
+      await _tts.setPitch(pitch);
+      await _tts.setVoice(<String, String>{'name': name, 'locale': locale});
+      await _tts.speak('أهلاً يا سامي، أنا جارفيس. الصوت ده شكله إيه؟');
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await applyVoiceSettings();
+      if (gender.isEmpty) return;
+    } catch (_) {}
   }
 
   /// فحص النت: لو مفيش نت، التعرف على الكلام محتاج حزمة عربي على الجهاز.
@@ -238,7 +350,7 @@ class Assistant extends ChangeNotifier {
       await _stt.listen(
         onResult: _onIdleResult,
         localeId: 'ar_EG',
-        listenFor: const Duration(seconds: 25),
+        listenFor: const Duration(seconds: 60),
         pauseFor: const Duration(seconds: 4),
         listenOptions: SpeechListenOptions(
           partialResults: true,
@@ -380,6 +492,20 @@ class Assistant extends ChangeNotifier {
     }
     final Stopwatch sw = Stopwatch()..start();
     final IntentResult r = IntentParser.parse(t);
+    if (r.kind == IntentKind.repeat) {
+      final String last = reply.trim();
+      final String say = last.isEmpty ? 'مفيش حاجة قلتها قبل كده.' : last;
+      reply = say;
+      statusAr = say;
+      phase = Phase.speaking;
+      notifyListeners();
+      await _speak(say);
+      _busy = false;
+      phase = Phase.idle;
+      notifyListeners();
+      _startIdleListening();
+      return;
+    }
     LatencyLog.i.add(Stage.intent, sw.elapsedMilliseconds);
     _note('heard="$t" intent=${r.kind.name} conf=${r.confidence}');
 
@@ -448,8 +574,9 @@ class Assistant extends ChangeNotifier {
       // من غير مفتاح: لو الأمر مش من الأوامر المحلية، بنقول الحقيقة بالعربي
       // بدل ما نقول "مش فهمت" ونسيبه يفتكر إن التطبيق باظ.
       if (unknown) {
-        const String msg = 'الأمر ده محتاج مفتاح Gemini. افتح الإعدادات وحط المفتاح، '
-            'أو استخدم الأوامر المحلية: الوقت، منبه، مؤقت، ملاحظة، حسبة، فتح تطبيق.';
+        const String msg = 'مش عارف أعمل ده لوحدي لسه. أقدر أقولك الوقت والتاريخ، '
+            'أضبط منبه أو مؤقت، أكتب ملاحظة، أحسب، أفتح تطبيق، أشغل الكشاف، '
+            'أظبط الصوت، أفتح الواي فاي أو البلوتوث، وأقولك البطارية.';
         reply = msg;
         statusAr = msg;
         phase = Phase.speaking;
@@ -573,7 +700,7 @@ class Assistant extends ChangeNotifier {
     notifyListeners();
     final String? key = await Store.secret(Store.kGeminiKey);
     if (key == null || key.trim().isEmpty) {
-      reply = 'الشوف محتاج مفتاح الموديل. من غير مفتاح مفيش وصف للصور.';
+      reply = 'وصف الصور محتاج مفتاح اختياري في الإعدادات. من غيره مش بشوف صور.';
       statusAr = reply;
       phase = Phase.speaking;
       notifyListeners();
@@ -661,8 +788,8 @@ class Assistant extends ChangeNotifier {
           }
         }
       } else {
-        answer = 'الأوامر الجديدة محتاجة مفتاح Gemini. من غير مفتاح أنا شغال '
-            'بالأوامر المحلية بس: الوقت، منبه، ملاحظة، حسبة، فتح تطبيق.';
+        answer = 'مش عارف أعمل ده لوحدي لسه. جرب تقولي حاجة من اللي بعرفها: '
+            'الوقت، منبه، مؤقت، ملاحظة، حسبة، أو افتح تطبيق.';
       }
     } else if (!ok && answer.isNotEmpty) {
       // فشل التنفيذ: بنقول الحقيقة
@@ -711,7 +838,7 @@ class Assistant extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    _faceTimer = Timer.periodic(const Duration(milliseconds: 1500), (Timer _) async {
+    _faceTimer = Timer.periodic(const Duration(milliseconds: 3000), (Timer _) async {
       if (_busy || phase == Phase.speaking) return;
       final FaceDetection d = await FacePrint.detect();
       if (_disposed) return;
@@ -790,8 +917,35 @@ class Assistant extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// التطبيق لما يروح للخلفية لازم يبطل كاميرا وميكروفون فوراً:
+  /// غير كده الفون بيسخن والبطارية بتنزل من غير سبب.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.inactive) {
+      _faceTimer?.cancel();
+      _faceTimer = null;
+      _netTimer?.cancel();
+      _netTimer = null;
+      _handSub?.cancel();
+      _handSub = null;
+      HandTracking.stopStream();
+      _stt.cancel();
+      return;
+    }
+    if (state == AppLifecycleState.resumed) {
+      _netTimer ??= Timer.periodic(const Duration(seconds: 90), (Timer _) {
+        if (_busy || phase != Phase.idle) return;
+        _checkNetwork();
+      });
+      startFaceWatch();
+      startHandWatch();
+      if (!_busy) _startIdleListening();
+    }
+  }
+
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _disposed = true;
     _idleTimer?.cancel();
     _faceTimer?.cancel();

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import '../core/assistant.dart';
 import '../core/faceprint.dart';
 import '../core/hand.dart';
@@ -26,17 +27,64 @@ class HudScreen extends StatefulWidget {
 }
 
 class _HudScreenState extends State<HudScreen> with SingleTickerProviderStateMixin {
-  late final AnimationController _c = AnimationController(
-      vsync: this, duration: const Duration(seconds: 12))
-    ..repeat();
+  /// الرسم بقى متحرك بمؤقّت واحد بدل ما الشجرة كلها تتبني كل فريم:
+  /// الرسام بس هو اللي بيرسم تاني، والودجتس مش بتتبني غير لما الحالة تتغير.
+  late final Ticker _ticker;
+  final ValueNotifier<int> _paint = ValueNotifier<int>(0);
+  final HudFrame _f = HudFrame();
+  Duration _last = Duration.zero;
+  int _tick = 0;
   final TextEditingController _type = TextEditingController();
   bool _typeMode = false;
   int _frames = 0;
   final Stopwatch _fps = Stopwatch()..start();
 
   @override
+  void initState() {
+    super.initState();
+    // late final بيتبني أول مرة بيتلمس — فلازم نلمسه هنا، وإلا المؤقّت عمره ما بيبدأ
+    // والواجهة بتقف ساكنة (اللي حصل فعلاً في أول بناء).
+    _ticker = createTicker(_onTick)..start();
+  }
+
+  static Color accentFor(Phase p) => switch (p) {
+        Phase.listening => kCyan,
+        Phase.verifying => kAmber,
+        Phase.thinking => kAmber,
+        Phase.speaking => kCyan,
+        Phase.error => kRed,
+        _ => kCyan,
+      };
+
+  void _onTick(Duration now) {
+    final int dt = (now - _last).inMicroseconds;
+    _last = now;
+    if (dt <= 0) return;
+    final Assistant a = widget.a;
+    _f.t += dt / 1000000.0;
+    // لامّا مفيش حاجة بتحصل، مفيش داعي نرسم ٦٠ مرة في الثانية.
+    final bool active = a.phase != Phase.idle ||
+        a.hand != null ||
+        a.faceBox != null ||
+        a.awaitingConfirm;
+    _tick++;
+    if (!active && _tick % 4 != 0) return;
+    _f
+      ..level = a.micLevel
+      ..phase = a.phase
+      ..hand = a.hand
+      ..face = a.faceBox
+      ..faceOk = a.faceRecognized
+      ..accent = accentFor(a.phase);
+    _frames++;
+    _f.fps = _frames * 1000 / (_fps.elapsedMilliseconds == 0 ? 1 : _fps.elapsedMilliseconds);
+    _paint.value++;
+  }
+
+  @override
   void dispose() {
-    _c.dispose();
+    _ticker.dispose();
+    _paint.dispose();
     _type.dispose();
     super.dispose();
   }
@@ -45,34 +93,19 @@ class _HudScreenState extends State<HudScreen> with SingleTickerProviderStateMix
   Widget build(BuildContext context) {
     final Assistant a = widget.a;
     return AnimatedBuilder(
-      animation: Listenable.merge(<Listenable>[_c, a]),
+      animation: a,
       builder: (BuildContext context, Widget? _) {
-        final Color accent = switch (a.phase) {
-          Phase.listening => kCyan,
-          Phase.verifying => kAmber,
-          Phase.thinking => kAmber,
-          Phase.speaking => kCyan,
-          Phase.error => kRed,
-          _ => kCyan,
-        };
+        final Color accent = accentFor(a.phase);
         return Scaffold(
           backgroundColor: const Color(0xFF03070E),
           body: Stack(
             children: <Widget>[
               Positioned.fill(
-                child: CustomPaint(
-                  painter: HudPainter(
-                    t: _c.value,
-                    level: a.micLevel,
-                    phase: a.phase,
-                    accent: accent,
-                    face: a.faceBox,
-                    faceOk: a.faceRecognized,
-                    hand: a.hand,
-                    frames: _frames++,
-                    fps: _fps.elapsedMilliseconds == 0
-                        ? 0
-                        : (_frames * 1000 / _fps.elapsedMilliseconds),
+                child: RepaintBoundary(
+                  child: CustomPaint(
+                    isComplex: true,
+                    willChange: true,
+                    painter: HudPainter(frame: _f, repaint: _paint),
                   ),
                 ),
               ),
@@ -289,42 +322,79 @@ class _StatusPanel extends StatelessWidget {
       );
 }
 
+/// الحالة اللي الرسام بيقراها كل فريم. الكائن واحد وبيتعدّل، مش بيتعمل من أول
+/// وجديد كل فريم.
+class HudFrame {
+  double t = 0;
+  double level = 0;
+  double fps = 0;
+  Phase phase = Phase.idle;
+  Color accent = kCyan;
+  FaceDetection? face;
+  bool faceOk = false;
+  HandFrame? hand;
+}
+
 class HudPainter extends CustomPainter {
-  final double t;
-  final double level;
-  final Phase phase;
-  final Color accent;
-  final FaceDetection? face;
-  final bool faceOk;
-  final HandFrame? hand;
-  final int frames;
-  final double fps;
-  HudPainter({
-    required this.t,
-    required this.level,
-    required this.phase,
-    required this.accent,
-    this.face,
-    this.faceOk = false,
-    this.hand,
-    required this.frames,
-    required this.fps,
-  });
+  final HudFrame frame;
+  HudPainter({required this.frame, super.repaint});
+
+  // كل الفرش والشيدرز بتتعمل مرة واحدة وبعدين بتتعاد استخدامها.
+  // قبل كده كان كل فريم بيعمل ٣ شيدرز و٧٠+ كائن Paint — ده اللي كان بيبطّأ.
+  Color _built = const Color(0x00000000);
+  Size _builtSize = Size.zero;
+  Paint _bg = Paint();
+  Paint _glow = Paint();
+  Paint _core = Paint();
+  Paint _wave = Paint()
+    ..strokeWidth = 2
+    ..strokeCap = StrokeCap.round;
+  Paint _tickPaint = Paint()..strokeWidth = 1.5;
+
+  void _build(Color accent, Size size) {
+    if (_built == accent && _builtSize == size) return;
+    _built = accent;
+    _builtSize = size;
+    _bg = Paint()
+      ..shader = RadialGradient(colors: <Color>[
+        accent.withValues(alpha: 0.10),
+        const Color(0xFF03070E),
+      ], stops: const <double>[0, 0.85]).createShader(Offset.zero & size);
+    _glow = Paint()
+      ..shader = RadialGradient(colors: <Color>[
+        accent.withValues(alpha: 0.35),
+        accent.withValues(alpha: 0.0),
+      ]).createShader(Rect.fromCircle(center: Offset.zero, radius: 1));
+    _core = Paint()
+      ..shader = RadialGradient(colors: <Color>[
+        Colors.white.withValues(alpha: 0.95),
+        accent.withValues(alpha: 0.55),
+        accent.withValues(alpha: 0.05),
+      ], stops: const <double>[0, 0.45, 1])
+          .createShader(Rect.fromCircle(center: Offset.zero, radius: 1));
+    _wave.color = accent.withValues(alpha: 0.55);
+    _tickPaint.color = accent.withValues(alpha: 0.45);
+  }
+
+  @override
+  bool shouldRepaint(HudPainter old) => false;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final double t = frame.t;
+    final double level = frame.level;
+    final Phase phase = frame.phase;
+    final Color accent = frame.accent;
+    final FaceDetection? face = frame.face;
+    final bool faceOk = frame.faceOk;
+    final HandFrame? hand = frame.hand;
+    final double fps = frame.fps;
+    _build(accent, size);
     final Offset c = Offset(size.width / 2, size.height / 2);
     final double r = math.min(size.width, size.height) * 0.30;
 
     // خلفية
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = RadialGradient(colors: <Color>[
-          accent.withValues(alpha: 0.10),
-          const Color(0xFF03070E),
-        ], stops: const <double>[0, 0.85]).createShader(Offset.zero & size),
-    );
+    canvas.drawRect(Offset.zero & size, _bg);
 
     final Paint thin = Paint()
       ..style = PaintingStyle.stroke
@@ -351,24 +421,21 @@ class HudPainter extends CustomPainter {
     }
 
     // علامات دقيقة
-    final Paint tick = Paint()
-      ..strokeWidth = 1.5
-      ..color = accent.withValues(alpha: 0.45);
-    for (int i = 0; i < 60; i++) {
-      final double ang = t * 2 * math.pi * 0.15 + i * math.pi / 30;
+    for (int i = 0; i < 40; i++) {
+      final double ang = t * 2 * math.pi * 0.15 + i * math.pi / 20;
       final double inner = r * 1.12;
       final double outer = r * (i % 5 == 0 ? 1.20 : 1.16);
       canvas.drawLine(
         c + Offset(math.cos(ang) * inner, math.sin(ang) * inner),
         c + Offset(math.cos(ang) * outer, math.sin(ang) * outer),
-        tick,
+        _tickPaint,
       );
     }
 
     // الموجة الصوتية حوالين المركز: بتتفاعل مع مستوى الصوت
     final double base = r * 0.72;
-    for (int i = 0; i < 72; i++) {
-      final double ang = i * 2 * math.pi / 72 + t * 0.6;
+    for (int i = 0; i < 44; i++) {
+      final double ang = i * 2 * math.pi / 44 + t * 0.6;
       final double wobble = 0.55 + 0.45 * math.sin(t * 2 * math.pi * 2 + i * 0.7);
       final double amp = (phase == Phase.listening || phase == Phase.speaking)
           ? (6 + level * 34) * wobble
@@ -377,35 +444,23 @@ class HudPainter extends CustomPainter {
       canvas.drawLine(
         c + Offset(math.cos(ang) * base, math.sin(ang) * base),
         c + Offset(math.cos(ang) * (base + len), math.sin(ang) * (base + len)),
-        Paint()
-          ..strokeWidth = 2
-          ..strokeCap = StrokeCap.round
-          ..color = accent.withValues(alpha: 0.55),
+        _wave,
       );
     }
 
     // الكرة المركزية
     final double pulse = 0.5 + 0.5 * math.sin(t * 2 * math.pi * 3);
     final double cr = r * (0.30 + 0.03 * pulse) + level * r * 0.10;
-    canvas.drawCircle(
-      c,
-      cr * 1.6,
-      Paint()
-        ..shader = RadialGradient(colors: <Color>[
-          accent.withValues(alpha: 0.35),
-          accent.withValues(alpha: 0.0),
-        ]).createShader(Rect.fromCircle(center: c, radius: cr * 1.6)),
-    );
-    canvas.drawCircle(
-      c,
-      cr,
-      Paint()
-        ..shader = RadialGradient(colors: <Color>[
-          Colors.white.withValues(alpha: 0.95),
-          accent.withValues(alpha: 0.55),
-          accent.withValues(alpha: 0.05),
-        ], stops: const <double>[0, 0.45, 1]).createShader(Rect.fromCircle(center: c, radius: cr)),
-    );
+    canvas.save();
+    canvas.translate(c.dx, c.dy);
+    canvas.scale(cr * 1.6);
+    canvas.drawCircle(Offset.zero, 1, _glow);
+    canvas.restore();
+    canvas.save();
+    canvas.translate(c.dx, c.dy);
+    canvas.scale(cr);
+    canvas.drawCircle(Offset.zero, 1, _core);
+    canvas.restore();
 
     // الإيد + المجسم اللي بيطلع من الشاشة
     final HandFrame? hf = hand;
@@ -542,6 +597,4 @@ class HudPainter extends CustomPainter {
     }
   }
 
-  @override
-  bool shouldRepaint(covariant HudPainter old) => true;
 }

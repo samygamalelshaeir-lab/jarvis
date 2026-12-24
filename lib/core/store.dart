@@ -120,4 +120,8 @@ class Store {
   static const String kFaceMode = 'face_mode';
   static const String kHandMode = 'hand_mode';
   static const String kFolderName = 'allowed_folder_name';
+  static const String kVoiceGender = 'voice_gender';
+  static const String kVoiceName = 'voice_name';
+  static const String kRate = 'tts_rate';
+  static const String kPitch = 'tts_pitch';
 }

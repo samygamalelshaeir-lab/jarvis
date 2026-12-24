@@ -84,23 +84,94 @@ class Actions {
         }
         return ActionResult(true, 'بفتح $app.', detail: app);
       case IntentKind.call:
-        final String? number = r.slots['number'];
+        String? number = r.slots['number'];
+        final String who = (r.slots['contact'] ?? '').trim();
+        if (number == null && who.isNotEmpty) {
+          number = await _findContact(who);
+          if (number == null) {
+            return ActionResult(false,
+                'مش لاقي "$who" في جهات الاتصال. قول الاسم تاني أو الرقم وأنا أفتح الاتصال.');
+          }
+        }
         if (number == null) {
-          return ActionResult(false,
-              'مش عارف رقم ${r.slots['contact'] ?? ''}. قول الرقم وأنا أفتح الاتصال.');
+          return const ActionResult(false, 'مش عارف أكلم مين. قول الاسم أو الرقم.');
         }
         final bool? ok = await _bool('dial', <String, dynamic>{'number': number});
         if (ok != true) return const ActionResult(false, 'مش عرفت أفتح الاتصال.');
         return ActionResult(true, 'فتحت الاتصال بـ$number.', detail: number);
       case IntentKind.weather:
         return _weather((r.slots['city'] ?? '').trim());
+      case IntentKind.greet:
+        final int hour = DateTime.now().hour;
+        return ActionResult(
+            true,
+            hour < 12
+                ? IntentParser.pick(<String>[
+                    'صباح الخير يا سامي',
+                    'صباح الفل يا سامي، إيه أخبارك؟',
+                    'صباح الخير، أنا سامعك'
+                  ])
+                : IntentParser.pick(<String>[
+                    'أهلاً يا سامي',
+                    'إزيك يا سامي، تحت أمرك',
+                    'أهلاً بيك، إيه اللي تحتاجه؟'
+                  ]));
+      case IntentKind.identity:
+        return const ActionResult(
+            true,
+            'أنا جارفيس، مساعدك على الموبايل. بشتغل من غير نت في حاجات كتير: '
+            'الوقت، المنبه، الملاحظات، الحساب، فتح التطبيقات، والكشاف.');
+      case IntentKind.capability:
+        return const ActionResult(
+            true,
+            'أقدر أقولك الوقت والتاريخ، أضبط منبه أو مؤقت، أكتب وأقرا ملاحظاتك، '
+            'أحسب، أفتح تطبيق، أشغل الكشاف، أظبط الصوت، أفتح الواي فاي والبلوتوث، '
+            'أقولك البطارية، وأكلم أو أبعت رسالة لحد من جهات الاتصال.');
+      case IntentKind.thanks:
+        return ActionResult(
+            true, IntentParser.pick(<String>['العفو يا سامي', 'تحت أمرك', 'أي وقت']));
+      case IntentKind.bye:
+        return ActionResult(
+            true,
+            IntentParser.pick(<String>[
+              'سلام يا سامي، أنا هنا لو احتاجتني',
+              'مع السلامة، تحت أمرك في أي وقت'
+            ]));
+      case IntentKind.wifi:
+        final bool? wifiOk = await _bool('openWifiSettings');
+        if (wifiOk != true) {
+          return const ActionResult(false, 'مش عرفت أفتح إعدادات الواي فاي على الجهاز ده.');
+        }
+        return const ActionResult(true, 'فتحت إعدادات الواي فاي.');
+      case IntentKind.bluetooth:
+        final bool? btOk = await _bool('openBluetoothSettings');
+        if (btOk != true) {
+          return const ActionResult(false, 'مش عرفت أفتح إعدادات البلوتوث على الجهاز ده.');
+        }
+        return const ActionResult(true, 'فتحت إعدادات البلوتوث.');
+      case IntentKind.message:
+        final String who = (r.slots['contact'] ?? '').trim();
+        final String? num = await _findContact(who);
+        if (num == null) {
+          return ActionResult(false,
+              'مش لاقي "$who" في جهات الاتصال. قول الاسم تاني أو الرقم.');
+        }
+        final bool? smsOk = await _bool('sms', <String, dynamic>{'number': num});
+        if (smsOk != true) {
+          return const ActionResult(false, 'مش عرفت أفتح الرسائل.');
+        }
+        return ActionResult(true, 'فتحت رسالة لـ$who.', detail: num);
       case IntentKind.help:
         return const ActionResult(
             true,
             'أقدر أقولك الوقت والتاريخ، أضبط منبه أو مؤقت، أكتب ملاحظة، أحسب، '
-            'أفتح تطبيق، أفتح الاتصال، أقولك البطارية والطويس، وأجاوب على أسئلتك لو المفتاح متظبط.');
+            'أفتح تطبيق، أفتح الاتصال، أقولك البطارية، أشغل الكشاف، أظبط الصوت، '
+            'وأفتح الواي فاي والبلوتوث.');
       case IntentKind.stop:
         return const ActionResult(true, 'تحت أمرك.');
+      case IntentKind.repeat:
+        // بيتعامل معاه المساعد نفسه لأنه محتاج آخر رد.
+        return const ActionResult(true, '');
       case IntentKind.vision:
         return const ActionResult(false, '');
       case IntentKind.unknown:
@@ -150,6 +221,15 @@ class Actions {
     if (c <= 82) return 'فيه مطر متقطع';
     if (c <= 99) return 'فيه عاصفة';
     return '';
+  }
+
+  static Future<String?> _findContact(String name) async {
+    if (name.trim().isEmpty) return null;
+    try {
+      return await _ch.invokeMethod<String>('findContact', <String, dynamic>{'name': name});
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<int?> _int(String method) async {
