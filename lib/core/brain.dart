@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../persona.dart';
+import 'agent.dart';
 
 /// نتيجة رد العقل: النص + هل جه من الموديل فعلاً.
 class BrainReply {
@@ -21,6 +22,39 @@ class Brain {
 
   /// سؤال عن صورة: بيبعت فريم واحد للموديل ويرجع الوصف.
   /// الموديل هو اللي بيجاوب، فالتطبيق بيقول ده صراحة للمستخدم.
+  /// نفس سلسلة الموديلات بتاعة حلقة الأدوات: بنجرب اللي المستخدم كتبه،
+  /// وبعده اللي الـAPI قال إنه موجود. 404 مش خطأ في المفتاح.
+  static Future<http.Response?> _send(
+    String suffix,
+    Map<String, dynamic> body,
+    String apiKey,
+    String model, {
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final List<String> chain =
+        await Agent.modelChain(apiKey: apiKey, preferred: model);
+    for (final String id in chain) {
+      try {
+        final http.Response r = await http
+            .post(Uri.parse('$endpoint/$id$suffix'),
+                headers: <String, String>{
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': apiKey,
+                },
+                body: jsonEncode(body))
+            .timeout(timeout);
+        if (r.statusCode == 200) {
+          Agent.lastGoodModel = id;
+          return r;
+        }
+        if (r.statusCode != 404) return r;
+      } catch (_) {
+        return null;
+      }
+    }
+    return null;
+  }
+
   static Future<BrainReply?> askAboutImage({
     required String question,
     required Uint8List jpeg,
@@ -58,14 +92,14 @@ class Brain {
       'generationConfig': <String, dynamic>{'temperature': 0.4, 'maxOutputTokens': 200}
     };
     try {
-      final http.Response r = await http
-          .post(uri, headers: <String, String>{
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          }, body: jsonEncode(body))
-          .timeout(const Duration(seconds: 20));
+      final http.Response? r = await _send(':generateContent', body, apiKey, model,
+          timeout: const Duration(seconds: 20));
+      if (r == null) {
+        return BrainReply('مش قادر أوصل للموديل. اتأكد من النت.', false,
+            sw.elapsedMilliseconds);
+      }
       if (r.statusCode != 200) {
-        return BrainReply('الموديل رفض الصورة (${r.statusCode}).', false, sw.elapsedMilliseconds);
+        return BrainReply(Agent.errorFor(r.statusCode), false, sw.elapsedMilliseconds);
       }
       final Map<String, dynamic> j = jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       final List<dynamic>? c = j['candidates'] as List<dynamic>?;
@@ -120,17 +154,13 @@ class Brain {
       }
     };
     try {
-      final http.Response r = await http
-          .post(uri, headers: <String, String>{
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          }, body: jsonEncode(body))
-          .timeout(const Duration(seconds: 12));
-      if (r.statusCode != 200) {
-        return BrainReply(
-            'الموديل رفض الطلب (${r.statusCode}). المفتاح أو اسم الموديل محتاج مراجعة.',
-            false,
+      final http.Response? r = await _send(':generateContent', body, apiKey, model);
+      if (r == null) {
+        return BrainReply('مش قادر أوصل للموديل. اتأكد من النت.', false,
             sw.elapsedMilliseconds);
+      }
+      if (r.statusCode != 200) {
+        return BrainReply(Agent.errorFor(r.statusCode), false, sw.elapsedMilliseconds);
       }
       final Map<String, dynamic> j =
           jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;

@@ -3,7 +3,7 @@ import 'arabic.dart';
 
 /// كل اللي جارفيس بيفهمه من غير نت ومن غير مفتاح.
 enum IntentKind {
-  greet, identity, capability, thanks, bye, repeat,
+  greet, identity, capability, thanks, bye, repeat, nameInfo,
   time, date, alarm, timer, note, notesList, calculate,
   openApp, call, message, weather, battery, torch, volume,
   wifi, bluetooth, stop, help, vision, unknown
@@ -132,6 +132,16 @@ class IntentParser {
       if (_has(t, r'(الصبح|الفجر|am)') && h == 12) h = 0;
       return IntentResult(IntentKind.alarm, 0.9,
           slots: <String, String>{'hour': '$h', 'minute': '$min'});
+    }
+
+    // 7.5) اسمه: لازم يتعرف قبل الملاحظات
+    if (_has(t, r'(اسمي|انا اسمي|اسامي|my name is|call me)')) {
+      final RegExpMatch? m = _re(
+              r'(?:انا اسمي|اسمي|اسامي|my name is|call me)\s*([\u0600-\u06FFa-z ]{0,30})')
+          .firstMatch(t);
+      final String nm = (m?.group(1) ?? '').trim();
+      return IntentResult(IntentKind.nameInfo, 0.95,
+          slots: <String, String>{'name': nm});
     }
 
     // 8) الملاحظات

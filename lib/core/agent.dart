@@ -32,6 +32,97 @@ ${Persona.systemPrompt}
 ومتنفذش حاجة.
 ''';
 
+  /// آخر موديل اتأكد إنه شغال. بيستخدمه باقي التطبيق بدل ما يخمّن.
+  static String lastGoodModel = '';
+
+  /// بنسأل الـAPI نفسه عن الموديلات المتاحة للمفتاح ده بدل ما نفترض اسم.
+  static Future<List<String>> listModels({required String apiKey}) async {
+    try {
+      final http.Response r = await http.get(
+          Uri.parse('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200'),
+          headers: <String, String>{'x-goog-api-key': apiKey})
+          .timeout(const Duration(seconds: 12));
+      if (r.statusCode != 200) return <String>[];
+      final Map<String, dynamic> j =
+          jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      final List<dynamic>? models = j['models'] as List<dynamic>?;
+      final List<String> out = <String>[];
+      for (final dynamic m in models ?? <dynamic>[]) {
+        if (m is! Map<String, dynamic>) continue;
+        final List<dynamic>? methods =
+            m['supportedGenerationMethods'] as List<dynamic>?;
+        if (methods == null || !methods.contains('generateContent')) continue;
+        final String name = (m['name'] ?? '').toString();
+        if (name.isEmpty) continue;
+        out.add(name.startsWith('models/') ? name.substring(7) : name);
+      }
+      return out;
+    } catch (_) {
+      return <String>[];
+    }
+  }
+
+  static int _version(String id) {
+    final RegExpMatch? m = RegExp(r'gemini-(\d+)(?:\.(\d+))?').firstMatch(id);
+    if (m == null) return 0;
+    return (int.tryParse(m.group(1)!) ?? 0) * 10 +
+        (int.tryParse(m.group(2) ?? '0') ?? 0);
+  }
+
+  /// أحسن موديل نصي من اللي الـAPI قال إنه موجود: flash الأول، وأحدث إصدار.
+  static String? pickBest(List<String> ids) {
+    final List<String> chat = ids
+        .where((String i) =>
+            !i.contains('image') &&
+            !i.contains('tts') &&
+            !i.contains('live') &&
+            !i.contains('transcribe') &&
+            !i.contains('embedding') &&
+            !i.contains('audio'))
+        .toList();
+    if (chat.isEmpty) return null;
+    final List<String> flash =
+        chat.where((String i) => i.contains('flash')).toList();
+    final List<String> pool = flash.isEmpty ? chat : flash;
+    pool.sort((String a, String b) => _version(b).compareTo(_version(a)));
+    return pool.first;
+  }
+
+  /// سلسلة المحاولات: اللي المستخدم كتبه، وبعده اللي الـAPI قال إنه موجود.
+  static Future<List<String>> modelChain(
+      {required String apiKey, required String preferred}) async {
+    final List<String> chain = <String>[];
+    if (preferred.trim().isNotEmpty) chain.add(preferred.trim());
+    if (lastGoodModel.isNotEmpty) chain.add(lastGoodModel);
+    final List<String> ids = await listModels(apiKey: apiKey);
+    final String? best = pickBest(ids);
+    if (best != null) chain.add(best);
+    for (final String fallback in const <String>[
+      'gemini-3.8-flash',
+      'gemini-3.6-flash',
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+    ]) {
+      chain.add(fallback);
+    }
+    final List<String> uniq = <String>[];
+    for (final String c in chain) {
+      if (!uniq.contains(c)) uniq.add(c);
+    }
+    return uniq;
+  }
+
+  static String errorFor(int status) {
+    if (status == 400) return 'الموديل مش فاهم الطلب (400). جرّب تصيغها تاني.';
+    if (status == 401 || status == 403) {
+      return 'المفتاح مرفوض ($status). راجع المفتاح في الإعدادات.';
+    }
+    if (status == 404) return 'الموديل مش موجود على حسابك (404).';
+    if (status == 429) return 'حد الطلبات خلص (429). استنى شوية وجرب تاني.';
+    if (status >= 500) return 'خدمة الموديل واقعة دلوقتي ($status).';
+    return 'رد غريب من الموديل ($status) وأنا مش عارف السبب.';
+  }
+
   static Future<AgentStep> plan({
     required String text,
     required String apiKey,
@@ -119,20 +210,45 @@ ${Persona.systemPrompt}
     required String model,
     required Stopwatch sw,
   }) async {
-    try {
-      final http.Response r = await http
-          .post(Uri.parse('$endpoint/$model:generateContent'),
-              headers: <String, String>{
-                'Content-Type': 'application/json',
-                'x-goog-api-key': apiKey,
-              },
-              body: jsonEncode(body))
-          .timeout(const Duration(seconds: 18));
-      if (r.statusCode != 200) {
+    final List<String> chain = await modelChain(apiKey: apiKey, preferred: model);
+    http.Response? ok;
+    int lastStatus = 0;
+    String lastModel = model;
+    for (final String id in chain) {
+      try {
+        final http.Response r = await http
+            .post(Uri.parse('$endpoint/$id:generateContent'),
+                headers: <String, String>{
+                  'Content-Type': 'application/json',
+                  'x-goog-api-key': apiKey,
+                },
+                body: jsonEncode(body))
+            .timeout(const Duration(seconds: 18));
+        if (r.statusCode == 200) {
+          ok = r;
+          lastGoodModel = id;
+          break;
+        }
+        lastStatus = r.statusCode;
+        lastModel = id;
+        // 404 معناه الموديل مش موجود: نجرب اللي بعده. غيره معناه وقفة حقيقية.
+        if (r.statusCode != 404) {
+          return AgentStep(error: errorFor(r.statusCode), ms: sw.elapsedMilliseconds);
+        }
+      } catch (e) {
         return AgentStep(
-            error: 'الموديل رفض الطلب (${r.statusCode}). اتأكد من المفتاح في الإعدادات.',
+            error: 'مش قادر أوصل للموديل. اتأكد من النت.',
             ms: sw.elapsedMilliseconds);
       }
+    }
+    final http.Response? r = ok;
+    if (r == null) {
+      return AgentStep(
+          error: 'جربت ${chain.length} موديل وكلهم مش موجودين على الحساب '
+              '(آخر واحد $lastModel: $lastStatus).',
+          ms: sw.elapsedMilliseconds);
+    }
+    {
       final Map<String, dynamic> j =
           jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
       final List<dynamic>? cands = j['candidates'] as List<dynamic>?;
@@ -169,10 +285,6 @@ ${Persona.systemPrompt}
         return AgentStep(error: 'الموديل مردش بحاجة.', ms: sw.elapsedMilliseconds);
       }
       return AgentStep(text: text, ms: sw.elapsedMilliseconds);
-    } catch (e) {
-      return AgentStep(
-          error: 'مش قادر أوصل للموديل. اتأكد من النت.',
-          ms: sw.elapsedMilliseconds);
     }
   }
 }

@@ -23,6 +23,11 @@ const List<List<String>> fresh = <List<String>>[
   <String>['open the camera', 'openApp'],
   <String>['how much battery do I have', 'battery'],
   <String>['who am i talking to', 'identity'],
+  <String>['اسمي سامي', 'nameInfo'],
+  <String>['انا اسمي محمد', 'nameInfo'],
+  <String>['اسامي احمد', 'nameInfo'],
+  <String>['my name is samy', 'nameInfo'],
+  <String>['اسمك ايه', 'identity'],
 ];
 
 void main() {

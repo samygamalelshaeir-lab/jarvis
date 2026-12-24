@@ -116,6 +116,16 @@ class Actions {
                     'إزيك يا سامي، تحت أمرك',
                     'أهلاً بيك، إيه اللي تحتاجه؟'
                   ]));
+      case IntentKind.nameInfo:
+        final String nm = (r.slots['name'] ?? '').trim();
+        if (nm.isEmpty) {
+          await Store.setStr(Store.kPendingName, '1');
+          return const ActionResult(true, 'اسمك إيه؟');
+        }
+        await Store.setStr(Store.kOwnerName, nm);
+        await Store.setStr(Store.kPendingName, '');
+        return ActionResult(true,
+            IntentParser.pick(<String>['أهلاً يا $nm', 'تشرفنا يا $nm', 'عرفت، $nm']));
       case IntentKind.identity:
         return const ActionResult(
             true,

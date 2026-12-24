@@ -131,7 +131,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (_key.text.isNotEmpty && !_key.text.startsWith('•')) {
       await Store.setSecret(Store.kGeminiKey, _key.text.trim());
     }
-    await Store.setSecret(Store.kModel, _model.text.trim().isEmpty ? 'gemini-2.5-flash' : _model.text.trim());
+    await Store.setSecret(Store.kModel, _model.text.trim().isEmpty ? 'gemini-3.8-flash' : _model.text.trim());
     if (_pin.text.trim().isEmpty) {
       await Store.clearSecret(Store.kPin);
     } else {

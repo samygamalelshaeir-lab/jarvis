@@ -34,7 +34,7 @@ class Store {
     } catch (_) {}
   }
 
-  static Future<String> model() async => (await secret(kModel)) ?? 'gemini-2.5-flash';
+  static Future<String> model() async => (await secret(kModel)) ?? 'gemini-3.8-flash';
 
   static Future<bool> hasBrain() async {
     final String? k = await secret(kGeminiKey);
@@ -124,4 +124,6 @@ class Store {
   static const String kVoiceName = 'voice_name';
   static const String kRate = 'tts_rate';
   static const String kPitch = 'tts_pitch';
+  static const String kOwnerName = 'owner_name';
+  static const String kPendingName = 'pending_name_ask';
 }

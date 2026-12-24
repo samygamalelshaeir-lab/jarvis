@@ -491,6 +491,23 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     final Stopwatch sw = Stopwatch()..start();
+    // لو سألناه اسمه: أول كلمة قصيرة بعد السؤال هي الاسم.
+    final bool askedName = (await Store.str(Store.kPendingName, '')) == '1';
+    if (askedName && t.split(' ').length <= 3) {
+      await Store.setStr(Store.kOwnerName, t.trim());
+      await Store.setStr(Store.kPendingName, '');
+      final String say = 'أهلاً يا ${t.trim()}';
+      reply = say;
+      statusAr = say;
+      phase = Phase.speaking;
+      notifyListeners();
+      await _speak(say);
+      _busy = false;
+      phase = Phase.idle;
+      notifyListeners();
+      _startIdleListening();
+      return;
+    }
     final IntentResult r = IntentParser.parse(t);
     if (r.kind == IntentKind.repeat) {
       final String last = reply.trim();
