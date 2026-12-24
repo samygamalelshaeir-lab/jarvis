@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart' hide Actions;
@@ -12,6 +13,7 @@ import 'actions.dart';
 import 'agent.dart';
 import 'tools.dart';
 import 'arabic.dart';
+import 'attach.dart';
 import 'brain.dart';
 import 'faceprint.dart';
 import 'hand.dart';
@@ -40,6 +42,12 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
 
   /// كارت آخر صورة اتبصت عليها. بيتعرض على الشاشة وبيتمسح مع أول سؤال جديد.
   VisionCard? visionCard;
+
+  /// ملفات اختارها ولسه ما بعتهاش. بتفضل على التليفون لحد ما يبعت.
+  final List<Attachment> attachments = <Attachment>[];
+
+  /// آخر سبب رفض لملف، بيتعرض في الشريط.
+  String attachNote = '';
   FaceDetection? faceBox;
   bool faceRecognized = false;
   Timer? _faceTimer;
@@ -525,6 +533,10 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
   /// كل النص بيعدي من هنا — سواء جه من الميكروفون أو من الكتابة.
   Future<void> handleText(String text, {bool spoken = false}) async {
     visionCard = null;
+    if (attachments.isNotEmpty) {
+      final bool handled = await _sendAttachments(text);
+      if (handled) return;
+    }
     final String t = text.trim();
     if (t.isEmpty) {
       _busy = false;
@@ -809,6 +821,109 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
     phase = Phase.idle;
     notifyListeners();
     _startIdleListening();
+  }
+
+
+  /// بيختار ملفات من تليفون. بيتنسخوا في مساحة التطبيق بس، مفيش رفع هنا.
+  Future<void> pickFiles() async {
+    List<dynamic>? raw;
+    try {
+      raw = await _cam.invokeMethod<List<dynamic>>('pickFiles');
+    } catch (e) {
+      attachNote = 'منتقي الملفات مش راضي يفتح.';
+      notifyListeners();
+      return;
+    }
+    if (raw == null || raw.isEmpty) return;
+    final List<String> rejects = <String>[];
+    for (final dynamic e in raw) {
+      if (e is! Map) continue;
+      final Attachment a = Attachment.fromMap(e);
+      final String? why = a.rejectReason();
+      if (why != null) {
+        rejects.add(why);
+        continue;
+      }
+      final int total = attachments.fold<int>(0, (int s, Attachment x) => s + x.size);
+      if (total + a.size > Attachment.maxTotal) {
+        rejects.add('مجموع الملفات أكبر من ١٨ ميجا، فمش هينفع أبعتهم كلهم مرة واحدة.');
+        break;
+      }
+      attachments.add(a);
+    }
+    attachNote = rejects.join('\n');
+    if (rejects.isNotEmpty) {
+      reply = rejects.first;
+      statusAr = 'مش هبعت الملف ده';
+    } else if (attachments.isNotEmpty) {
+      statusAr = 'الملف جاهز. اسأل وأنا أبعته.';
+    }
+    notifyListeners();
+  }
+
+  void removeAttachment(Attachment a) {
+    attachments.remove(a);
+    attachNote = '';
+    notifyListeners();
+  }
+
+  void clearAttachments() {
+    attachments.clear();
+    attachNote = '';
+    notifyListeners();
+  }
+
+  /// بيتبعت لما المستخدم يبعت بنفسه، ومش قبل كده.
+  Future<bool> _sendAttachments(String text) async {
+    final String q = text.trim().isEmpty ? 'إيه ده؟' : text.trim();
+    final String? key = await Store.secret(Store.kGeminiKey);
+    if (key == null || key.trim().isEmpty) {
+      reply = 'الملف ده محتاج المفتاح عشان أقراه. سايبه على تليفونك.';
+      statusAr = reply;
+      phase = Phase.speaking;
+      notifyListeners();
+      await _speak(reply);
+      phase = Phase.idle;
+      notifyListeners();
+      _startIdleListening();
+      return true;
+    }
+    phase = Phase.thinking;
+    statusAr = 'بقرا الملف...';
+    notifyListeners();
+    final String model = await Store.model();
+    if (attachments.length == 1 && attachments.first.isImage) {
+      try {
+        final Uint8List bytes = File(attachments.first.path).readAsBytesSync();
+        final VisionCard? card = await Brain.lookAtImage(
+            question: q, jpeg: bytes, apiKey: key, model: model);
+        LatencyLog.i.add(Stage.brain, card?.ms ?? 0);
+        visionCard = card;
+        reply = card?.spoken ?? 'مفيش رد.';
+        statusAr = card == null
+            ? 'مفيش رد'
+            : (card.isUnknown ? 'مش شايفها واضحة' : card.name);
+      } catch (_) {
+        reply = 'مش قادر أقرا الصورة دي.';
+        statusAr = reply;
+      }
+    } else {
+      final BrainReply? b = await Brain.askWithFiles(
+          question: q, files: attachments, apiKey: key, model: model);
+      LatencyLog.i.add(Stage.brain, b?.ms ?? 0);
+      reply = b?.text ?? 'مفيش رد.';
+      statusAr = 'الملف';
+    }
+    attachments.clear();
+    attachNote = '';
+    phase = Phase.speaking;
+    notifyListeners();
+    await _speak(reply);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
+    return true;
   }
 
   /// زرار الكاميرا: نفس المسار من غير كلام.

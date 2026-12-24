@@ -124,6 +124,10 @@ class MainActivity : FlutterActivity() {
                             JarvisService.uiBackground(this)
                             result.success(true)
                         }
+                        "pickFiles" -> {
+                            pickResult = result
+                            openFilePicker()
+                        }
                         "openUrl" -> {
                             val u = call.argument<String>("url") ?: ""
                             try {
@@ -267,6 +271,7 @@ class MainActivity : FlutterActivity() {
     private var liveLandmarker: HandLandmarker? = null
     private var handSink: EventChannel.EventSink? = null
     private var ch: MethodChannel? = null
+    private var pickResult: MethodChannel.Result? = null
     private val beat = android.os.Handler(android.os.Looper.getMainLooper())
     private val beatTask = object : Runnable {
         override fun run() {
@@ -823,8 +828,85 @@ class MainActivity : FlutterActivity() {
         }, 6500)
     }
 
+    /// منتقي ملفات النظام: أكتر من ملف، وأي نوع. الملف بيتنسخ لمساحة
+    /// التطبيق المؤقتة ويفضل على التليفون لحد ما المستخدم يبعته.
+    private fun openFilePicker() {
+        try {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "*/*"
+                putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            }
+            startActivityForResult(i, 4243)
+        } catch (e: Exception) {
+            pickResult?.success(ArrayList<Map<String, Any?>>())
+            pickResult = null
+        }
+    }
+
+    private fun pickedInfo(uri: Uri): Map<String, Any?> {
+        var name = "ملف"
+        var size = 0L
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val ni = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                    val si = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                    if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni) ?: name
+                    if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                }
+            }
+        } catch (_: Exception) {}
+        val mime = contentResolver.getType(uri) ?: "application/octet-stream"
+        var path = ""
+        try {
+            val f = java.io.File(cacheDir, "att_" + System.currentTimeMillis() + "_" + name.replace('/', '_'))
+            contentResolver.openInputStream(uri)?.use { ins ->
+                f.outputStream().use { outs -> ins.copyTo(outs) }
+            }
+            path = f.absolutePath
+            if (f.length() > 0) size = f.length()
+        } catch (_: Exception) {}
+        var dur = 0L
+        if (mime.startsWith("audio") || mime.startsWith("video")) {
+            try {
+                val mmr = android.media.MediaMetadataRetriever()
+                mmr.setDataSource(path)
+                dur = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+                    ?.toLongOrNull() ?: 0L
+                mmr.release()
+            } catch (_: Exception) {}
+        }
+        return mapOf(
+            "name" to name, "mime" to mime, "size" to size,
+            "path" to path, "durationMs" to dur,
+        )
+    }
+
+    private fun handlePickResult(resultCode: Int, data: Intent?) {
+        val out = ArrayList<Map<String, Any?>>()
+        if (resultCode == RESULT_OK && data != null) {
+            val uris = ArrayList<Uri>()
+            val clip = data.clipData
+            if (clip != null) {
+                for (i in 0 until clip.itemCount) clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            } else {
+                data.data?.let { uris.add(it) }
+            }
+            for (u in uris) {
+                try { out.add(pickedInfo(u)) } catch (_: Exception) {}
+            }
+        }
+        pickResult?.success(out)
+        pickResult = null
+    }
+
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 4243) {
+            handlePickResult(resultCode, data)
+            return
+        }
         if (requestCode != 4242 || resultCode != RESULT_OK) return
         val uri: Uri = data?.data ?: return
         try {

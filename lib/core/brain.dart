@@ -1,8 +1,10 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../persona.dart';
 import 'agent.dart';
+import 'attach.dart';
 
 /// نتيجة رد العقل: النص + هل جه من الموديل فعلاً.
 class BrainReply {
@@ -320,6 +322,82 @@ class Brain {
         line: raw.length > 240 ? raw.substring(0, 240) : raw,
         ms: ms,
       );
+    }
+  }
+
+  /// سؤال عن ملفات: صورة أو PDF أو تسجيل أو فيديو، كلهم inline في نفس الطلب.
+  /// الملفات بتتبعت هنا بس، يعني لما المستخدم يبعت بنفسه.
+  static Future<BrainReply?> askWithFiles({
+    required String question,
+    required List<Attachment> files,
+    required String apiKey,
+    required String model,
+  }) async {
+    final Stopwatch sw = Stopwatch()..start();
+    final List<Map<String, dynamic>> parts = <Map<String, dynamic>>[
+      <String, String>{'text': question},
+    ];
+    for (final Attachment a in files) {
+      try {
+        final Uint8List bytes = File(a.path).readAsBytesSync();
+        parts.add(<String, dynamic>{
+          'inline_data': <String, String>{
+            'mime_type': a.mime.isEmpty ? 'application/octet-stream' : a.mime,
+            'data': base64Encode(bytes),
+          }
+        });
+      } catch (_) {
+        return BrainReply('مش قادر أقرا الملف «${a.name}» من التليفون.', false,
+            sw.elapsedMilliseconds);
+      }
+    }
+    final Map<String, dynamic> body = <String, dynamic>{
+      'systemInstruction': <String, dynamic>{
+        'parts': <Map<String, String>>[
+          <String, String>{
+            'text': '${Persona.systemPrompt}\n'
+                'المستخدم بعتلك ملف (أو أكتر) مع سؤاله. اقرا الملف وجاوب على سؤاله '
+                'بالعربي المصري في جمل قصيرة ومفيدة. لو الملف مش مقروء أو مش واضح، '
+                'قول كده بصراحة وما تخترعش محتوى. لو طلب تلخيص، لخّص في نقاط قصيرة.',
+          }
+        ]
+      },
+      'contents': <Map<String, dynamic>>[
+        <String, dynamic>{'role': 'user', 'parts': parts}
+      ],
+      'generationConfig': <String, dynamic>{'temperature': 0.3, 'maxOutputTokens': 900},
+    };
+    try {
+      final http.Response? r = await _send(':generateContent', body, apiKey, model,
+          timeout: const Duration(seconds: 60));
+      if (r == null) {
+        return BrainReply('مش قادر أوصل. اتأكد من النت.', false, sw.elapsedMilliseconds);
+      }
+      if (r.statusCode != 200) {
+        return BrainReply(Agent.errorFor(r.statusCode), false, sw.elapsedMilliseconds);
+      }
+      final Map<String, dynamic> j =
+          jsonDecode(utf8.decode(r.bodyBytes)) as Map<String, dynamic>;
+      final List<dynamic>? c = j['candidates'] as List<dynamic>?;
+      if (c == null || c.isEmpty) {
+        return BrainReply('مفيش رد على الملف.', false, sw.elapsedMilliseconds);
+      }
+      final Map<String, dynamic>? content =
+          (c.first as Map<String, dynamic>)['content'] as Map<String, dynamic>?;
+      final List<dynamic>? ps = content?['parts'] as List<dynamic>?;
+      final StringBuffer sb = StringBuffer();
+      if (ps != null) {
+        for (final dynamic p in ps) {
+          if (p is Map<String, dynamic> && p['text'] is String) {
+            sb.write(p['text'] as String);
+          }
+        }
+      }
+      final String t = sb.toString().trim();
+      return BrainReply(t.isEmpty ? 'مفيش رد على الملف.' : t, t.isNotEmpty,
+          sw.elapsedMilliseconds);
+    } catch (_) {
+      return BrainReply('مش قادر أوصل. جرّب تاني.', false, sw.elapsedMilliseconds);
     }
   }
 

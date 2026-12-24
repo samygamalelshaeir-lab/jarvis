@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import '../core/assistant.dart';
+import '../core/attach.dart';
 import '../core/brain.dart';
 import '../core/faceprint.dart';
 import '../core/hand.dart';
@@ -222,6 +223,60 @@ class _HudScreenState extends State<HudScreen> with SingleTickerProviderStateMix
                           },
                         ),
                       ),
+                    if (a.attachments.isNotEmpty || a.attachNote.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                        child: Column(
+                          children: <Widget>[
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              alignment: WrapAlignment.center,
+                              children: <Widget>[
+                                for (final Attachment at in a.attachments)
+                                  Container(
+                                    padding: const EdgeInsets.fromLTRB(10, 5, 4, 5),
+                                    decoration: BoxDecoration(
+                                      color: kCyan.withValues(alpha: 0.10),
+                                      borderRadius: BorderRadius.circular(20),
+                                      border: Border.all(
+                                          color: kCyan.withValues(alpha: 0.45)),
+                                    ),
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Flexible(
+                                          child: Text(at.chipLabel,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                  color: Colors.white,
+                                                  fontSize: 12)),
+                                        ),
+                                        InkWell(
+                                          onTap: () => a.removeAttachment(at),
+                                          child: const Padding(
+                                            padding: EdgeInsets.all(4),
+                                            child: Icon(Icons.close,
+                                                size: 14, color: kCyan),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            if (a.attachNote.isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Text(a.attachNote,
+                                    textAlign: TextAlign.center,
+                                    style: const TextStyle(
+                                        color: kAmber, fontSize: 11, height: 1.5)),
+                              ),
+                          ],
+                        ),
+                      ),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: <Widget>[
@@ -231,6 +286,8 @@ class _HudScreenState extends State<HudScreen> with SingleTickerProviderStateMix
                             () => setState(() => _typeMode = !_typeMode)),
                         const SizedBox(width: 14),
                         _round(Icons.photo_camera, kAmber, () => a.describeByTap()),
+                        const SizedBox(width: 14),
+                        _round(Icons.attach_file, kCyan, () => a.pickFiles()),
                         const SizedBox(width: 14),
                         _round(Icons.stop, kRed, () => a.stopSpeaking()),
                       ],
