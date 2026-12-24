@@ -26,7 +26,12 @@ class JarvisTool {
 class ToolCall {
   final String name;
   final Map<String, dynamic> args;
-  const ToolCall(this.name, this.args);
+
+  /// توقيع التفكير اللي بييجي مع طلب الأداة. Gemini 3 بيرفض الجولة اللي
+  /// بعده لو التوقيع ده مش راجع معاه (400: missing thought_signature).
+  final String signature;
+
+  const ToolCall(this.name, this.args, {this.signature = ''});
   String get summary => '$name ${args.toString()}';
 }
 

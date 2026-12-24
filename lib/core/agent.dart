@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../persona.dart';
+import 'arabic.dart';
 import 'tools.dart';
 
 /// نتيجة خطوة واحدة من الموديل: يا إما كلام، يا إما طلب أداة، يا إما خطأ.
@@ -19,7 +20,16 @@ class Agent {
   static const String endpoint =
       'https://generativelanguage.googleapis.com/v1beta/models';
 
-  static const String _system = '''
+  /// التعليمات بتتبني كل مرة عشان الموديل يعرف تاريخ النهارده ووقته؛
+  /// من غير كده ما يقدرش يحسب "بكرة الساعة 6".
+  static String get _system => '''
+دلوقتي عند المستخدم: ${Ar.date(DateTime.now())} ${DateTime.now().year}،
+والساعة ${DateTime.now().hour.toString().padLeft(2, '0')}:${DateTime.now().minute.toString().padLeft(2, '0')} بالتوقيت المحلي بتاعه.
+لو طلب تذكير أو منبه، استخدم أداة set_reminder فوراً وحدد when_iso بصيغة
+YYYY-MM-DDTHH:MM:SS محسوبة من التاريخ والوقت اللي فوق. متقولش "هفكرك" من
+غير ما تنادي الأداة، لأن كلامك لوحده مش بيعمل تذكير.
+'''
+      '''
 ${Persona.systemPrompt}
 عندك أدوات محدودة، ودي الحقيقة الوحيدة عن إمكانياتك:
 - open_app: يفتح تطبيق على الموبايل.
@@ -94,13 +104,15 @@ ${Persona.systemPrompt}
     final List<String> chain = <String>[];
     if (preferred.trim().isNotEmpty) chain.add(preferred.trim());
     if (lastGoodModel.isNotEmpty) chain.add(lastGoodModel);
+    // الموديل اللي اتجرب فعلاً وردّ: 3.5-flash-lite هو بديل 2.5-flash الرسمي.
+    chain.add('gemini-3.5-flash-lite');
     final List<String> ids = await listModels(apiKey: apiKey);
     final String? best = pickBest(ids);
     if (best != null) chain.add(best);
     for (final String fallback in const <String>[
-      'gemini-3.8-flash',
       'gemini-3.6-flash',
-      'gemini-3.5-flash-lite',
+      'gemini-3.8-flash',
+      'gemini-flash-latest',
       'gemini-3.1-flash-lite',
     ]) {
       chain.add(fallback);
@@ -183,7 +195,8 @@ ${Persona.systemPrompt}
               'functionCall': <String, dynamic>{
                 'name': call.name,
                 'args': call.args,
-              }
+              },
+              if (call.signature.isNotEmpty) 'thoughtSignature': call.signature,
             }
           ]
         },
@@ -231,8 +244,12 @@ ${Persona.systemPrompt}
         }
         lastStatus = r.statusCode;
         lastModel = id;
-        // 404 معناه الموديل مش موجود: نجرب اللي بعده. غيره معناه وقفة حقيقية.
-        if (r.statusCode != 404) {
+        // 404 = الموديل مش موجود، 429/5xx = مشغول أو وقع دلوقتي: نجرب اللي بعده.
+        // 400/401/403 = مشكلة حقيقية في الطلب أو المفتاح: نوقف ونقول السبب.
+        final bool retryable = r.statusCode == 404 ||
+            r.statusCode == 429 ||
+            r.statusCode >= 500;
+        if (!retryable) {
           return AgentStep(error: errorFor(r.statusCode), ms: sw.elapsedMilliseconds);
         }
       } catch (e) {
@@ -275,8 +292,10 @@ ${Persona.systemPrompt}
                 error: 'الموديل طلب أداة مش موجودة ($name)، ومانفذتش حاجة.',
                 ms: sw.elapsedMilliseconds);
           }
+          final String sig = (p['thoughtSignature'] ?? '').toString();
           return AgentStep(
-              call: ToolCall(name, args), ms: sw.elapsedMilliseconds);
+              call: ToolCall(name, args, signature: sig),
+              ms: sw.elapsedMilliseconds);
         }
         if (p['text'] is String) sb.write(p['text'] as String);
       }

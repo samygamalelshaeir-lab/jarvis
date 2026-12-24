@@ -34,7 +34,7 @@ class Store {
     } catch (_) {}
   }
 
-  static Future<String> model() async => (await secret(kModel)) ?? 'gemini-3.8-flash';
+  static Future<String> model() async => (await secret(kModel)) ?? 'gemini-3.5-flash-lite';
 
   static Future<bool> hasBrain() async {
     final String? k = await secret(kGeminiKey);
