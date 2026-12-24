@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import '../core/assistant.dart';
+import '../core/brain.dart';
 import '../core/faceprint.dart';
 import '../core/hand.dart';
 import '../persona.dart';
@@ -317,9 +318,117 @@ class _StatusPanel extends StatelessWidget {
                     style: const TextStyle(
                         color: Colors.white, fontSize: 16, height: 1.6)),
               ),
+            if (a.visionCard != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: _visionCardWidget(a.visionCard!),
+              ),
           ],
         ),
       );
+
+  /// كارت الصورة: صفوف قصيرة على الشاشة بدل فقرة كلام طويلة.
+  Widget _visionCardWidget(VisionCard c) {
+    final Color verdictColor = c.verdict.contains('مش مفيد')
+        ? kRed
+        : (c.verdict.contains('حسب') ? kAmber : Colors.greenAccent);
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF07131F).withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: kCyan.withValues(alpha: 0.35)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Expanded(
+                child: Text(c.name.isEmpty ? 'اللي في الصورة' : c.name,
+                    style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700)),
+              ),
+              if (c.isFood && c.verdict.trim().isNotEmpty)
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: verdictColor.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: verdictColor.withValues(alpha: 0.6)),
+                  ),
+                  child: Text(c.verdict,
+                      style: TextStyle(
+                          color: verdictColor,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600)),
+                ),
+            ],
+          ),
+          if (c.hasCalories)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Row(
+                children: <Widget>[
+                  const Text('السعرات',
+                      style: TextStyle(color: Colors.white54, fontSize: 12)),
+                  const SizedBox(width: 8),
+                  Text(c.calories,
+                      style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600)),
+                  if (c.portion.trim().isNotEmpty)
+                    Expanded(
+                      child: Text('  ·  ${c.portion}',
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              color: Colors.white54, fontSize: 11, height: 1.4)),
+                    ),
+                ],
+              ),
+            ),
+          for (final VisionRow r in c.rows)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 88,
+                    child: Text(r.label,
+                        style:
+                            const TextStyle(color: Colors.white54, fontSize: 12)),
+                  ),
+                  Expanded(
+                    child: Text(r.value,
+                        style: const TextStyle(
+                            color: Colors.white, fontSize: 13, height: 1.5)),
+                  ),
+                ],
+              ),
+            ),
+          if (c.line.trim().isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 8),
+              child: Text(c.line,
+                  style: const TextStyle(color: kCyan, fontSize: 13, height: 1.5)),
+            ),
+          if (c.isFood)
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text('تقدير من صورة، مش قياس.',
+                  style: TextStyle(color: Colors.white38, fontSize: 11)),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 /// الحالة اللي الرسام بيقراها كل فريم. الكائن واحد وبيتعدّل، مش بيتعمل من أول

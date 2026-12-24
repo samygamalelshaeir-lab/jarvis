@@ -37,6 +37,9 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
   bool brainReady = false;
   double micLevel = 0;
   Uint8List? lastFrame;
+
+  /// كارت آخر صورة اتبصت عليها. بيتعرض على الشاشة وبيتمسح مع أول سؤال جديد.
+  VisionCard? visionCard;
   FaceDetection? faceBox;
   bool faceRecognized = false;
   Timer? _faceTimer;
@@ -346,6 +349,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
 
   /// زرار الميكروفون: المستخدم بيبص للتطبيق وبيكلمه، فمفيش داعي لكلمة التنبيه.
   Future<void> armCommand() async {
+    visionCard = null;
     if (_busy) return;
     if (!_sttReady) {
       statusAr = 'الميكروفون مش متاح — اسمح للميكروفون من إعدادات النظام.';
@@ -520,6 +524,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
 
   /// كل النص بيعدي من هنا — سواء جه من الميكروفون أو من الكتابة.
   Future<void> handleText(String text, {bool spoken = false}) async {
+    visionCard = null;
     final String t = text.trim();
     if (t.isEmpty) {
       _busy = false;
@@ -785,14 +790,18 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
     }
     lastFrame = frame;
     final String model = await Store.model();
-    final BrainReply? b = await Brain.askAboutImage(
+    final VisionCard? card = await Brain.lookAtImage(
         question: question.isEmpty ? 'إيه ده؟' : question,
         jpeg: frame,
         apiKey: key,
         model: model);
-    LatencyLog.i.add(Stage.brain, b?.ms ?? 0);
-    reply = b?.text ?? 'مفيش رد.';
-    statusAr = b?.fromModel == true ? 'رد الموديل' : 'الموديل مش متاح';
+    LatencyLog.i.add(Stage.brain, card?.ms ?? 0);
+    visionCard = card;
+    // اللي بيتقال قصير: الحكم والسعرات. التفاصيل على الشاشة في الكارت.
+    reply = card?.spoken ?? 'مفيش رد.';
+    statusAr = card == null
+        ? 'مفيش رد'
+        : (card.isUnknown ? 'مش شايفها واضحة' : card.name);
     phase = Phase.speaking;
     notifyListeners();
     await _speak(reply);
