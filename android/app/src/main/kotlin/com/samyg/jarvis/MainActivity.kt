@@ -60,7 +60,9 @@ class MainActivity : FlutterActivity() {
                     handSink = null
                 }
             })
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CH)
+        val chan = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CH)
+        ch = chan
+        chan
             .setMethodCallHandler { call, result ->
                 try {
                     when (call.method) {
@@ -107,6 +109,7 @@ class MainActivity : FlutterActivity() {
                                 .edit().putBoolean("bg_listen", on).apply()
                             if (on) {
                                 // ملحوظة: مش بنلمس إعداد التشغيل التلقائي هنا. ده قرار المستخدم لوحده.
+                                // وبنبدأ من غير force: لو الواجهة قدام، الحلقة تستنى لحد ما تخرج.
                                 JarvisService.start(this)
                             } else {
                                 JarvisService.stop(this)
@@ -114,11 +117,16 @@ class MainActivity : FlutterActivity() {
                             result.success(true)
                         }
                         "pauseBgLoop" -> {
-                            JarvisService.pauseLoop()
+                            JarvisService.uiForeground(this)
                             result.success(true)
                         }
                         "resumeBgLoop" -> {
-                            JarvisService.resumeLoop()
+                            JarvisService.uiBackground(this)
+                            result.success(true)
+                        }
+                        "diag" -> result.success(diagMap())
+                        "selfTest" -> {
+                            runSelfTest()
                             result.success(true)
                         }
                         "bgListenStatus" -> result.success(
@@ -246,6 +254,18 @@ class MainActivity : FlutterActivity() {
     private var handLandmarker: HandLandmarker? = null
     private var liveLandmarker: HandLandmarker? = null
     private var handSink: EventChannel.EventSink? = null
+    private var ch: MethodChannel? = null
+    private val beat = android.os.Handler(android.os.Looper.getMainLooper())
+    private val beatTask = object : Runnable {
+        override fun run() {
+            // النبضة بتتكتب بس طول ما الشاشة فعلاً على التطبيق (التركيز مع الواجهة).
+            // لو النظام ساب onPause من غير ما ينادي، فقدان التركيز بيوقف النبضة،
+            // والخدمة بتاخد الميكروفون تاني لوحدها.
+            val focused = try { hasWindowFocus() } catch (_: Exception) { false }
+            prefs().edit().putLong("ui_beat_at", if (focused) System.currentTimeMillis() else 0L).apply()
+            beat.postDelayed(this, 2000L)
+        }
+    }
     private var levelSink: EventChannel.EventSink? = null
     private val levelHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private var cameraProvider: ProcessCameraProvider? = null
@@ -677,18 +697,118 @@ class MainActivity : FlutterActivity() {
 
     override fun onResume() {
         super.onResume()
-        getSharedPreferences("jarvis", Context.MODE_PRIVATE)
-            .edit().putBoolean("ui_foreground", true).apply()
         // الواجهة بترجع: الخدمة تسيب الميكروفون فوراً.
-        JarvisService.pauseLoop()
+        JarvisService.uiForeground(this)
+        beat.removeCallbacks(beatTask)
+        beat.post(beatTask)
     }
 
     override fun onPause() {
-        getSharedPreferences("jarvis", Context.MODE_PRIVATE)
-            .edit().putBoolean("ui_foreground", false).apply()
         // الواجهة راحت للخلفية: الحلقة ترجع تسمع (لو مفعّلة).
-        JarvisService.resumeLoop()
+        beat.removeCallbacks(beatTask)
+        prefs().edit().putLong("ui_beat_at", 0L).apply()
+        JarvisService.uiBackground(this)
         super.onPause()
+    }
+
+    /// كل اللي شاشة الإعدادات محتاجة تعرفه عن الخدمة، في مكان واحد.
+    private fun diagMap(): Map<String, Any?> {
+        val p = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val micOk = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val notifOk = if (Build.VERSION.SDK_INT >= 33)
+            checkSelfPermission("android.permission.POST_NOTIFICATIONS") ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        else true
+        return mapOf(
+            "alive" to JarvisService.isRunning(),
+            "starts" to p.getInt("svc_starts", 0),
+            "deaths" to p.getInt("svc_deaths", 0),
+            "lastStart" to p.getLong("svc_last_start", 0L),
+            "state" to (p.getString("svc_state", "stopped") ?: "stopped"),
+            "refusal" to (p.getString("svc_refusal", "") ?: ""),
+            "refusalAt" to p.getLong("svc_refusal_at", 0L),
+            "micErr" to (p.getString("mic_err", "") ?: ""),
+            "micErrAt" to p.getLong("mic_err_at", 0L),
+            "micErrCount" to p.getInt("mic_err_count", 0),
+            "bootRefused" to (p.getString("boot_refused", "") ?: ""),
+            "bootAt" to p.getLong("boot_at", 0L),
+            "sdk" to Build.VERSION.SDK_INT,
+            "android" to Build.VERSION.RELEASE,
+            "micOk" to micOk,
+            "notifOk" to notifOk,
+            "notifOn" to nm.areNotificationsEnabled(),
+            "bgListen" to p.getBoolean("bg_listen", false),
+            "beat" to p.getLong("ui_beat_at", 0L),
+            "uiAlive" to JarvisService.uiAlive(this),
+            "autostart" to p.getBoolean("autostart", false),
+            "recogAvailable" to android.speech.SpeechRecognizer.isRecognitionAvailable(this),
+        )
+    }
+
+    private fun selfStep(n: Int, text: String) {
+        try {
+            ch?.invokeMethod("selfTestStep", mapOf("n" to n, "text" to text))
+        } catch (_: Exception) {}
+    }
+
+    /// اختبار من جوه التطبيق: بيشغّل الخدمة خطوة خطوة وبيقول بالعربي إيه اللي حصل.
+    private fun runSelfTest() {
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        val p = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+        val micOk = checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        selfStep(1, if (micOk) "إذن الميكروفون: ممنوح" else "إذن الميكروفون: مرفوض - لازم تسمح بالميكروفون الأول")
+        val rec = android.speech.SpeechRecognizer.isRecognitionAvailable(this)
+        selfStep(2, if (rec) "خدمة التعرف على الكلام: موجودة على التليفون"
+            else "خدمة التعرف على الكلام: مش موجودة - نزّل Speech Recognition من جوجل بلاي")
+        if (!micOk || !rec) {
+            selfStep(9, "الاختبار وقف هنا.")
+            main.postDelayed({ try { ch?.invokeMethod("selfTestDone", null) } catch (_: Exception) {} }, 200)
+            return
+        }
+        if (!p.getBoolean("bg_listen", false)) {
+            selfStep(3, "الاستماع في الخلفية مقفول. شغّله الأول وبعدين جرّب.")
+            selfStep(9, "الاختبار وقف هنا.")
+            main.postDelayed({ try { ch?.invokeMethod("selfTestDone", null) } catch (_: Exception) {} }, 200)
+            return
+        }
+        selfStep(3, "بشغّل الخدمة...")
+        JarvisService.beginTest(this)
+        try {
+            JarvisService.start(this, true)
+        } catch (t: Throwable) {
+            selfStep(4, "أندرويد رفض تشغيل الخدمة: ${t.javaClass.simpleName}")
+        }
+        main.postDelayed({
+            val alive = JarvisService.isRunning()
+            val refusal = p.getString("svc_refusal", "") ?: ""
+            if (alive) {
+                selfStep(4, "الخدمة الأمامية: شغالة. المفروض تشوف إشعار «جارفيس شغال» في شريط الإشعارات.")
+            } else {
+                selfStep(4, "الخدمة الأمامية: أندرويد رفضها" +
+                    (if (refusal.isNotEmpty()) " ($refusal)" else "") +
+                    ". الحل: افتح التطبيق مرة بعد كل ريستارت، وخلي البطارية «بدون قيود».")
+            }
+        }, 1800)
+        main.postDelayed({
+            val st = JarvisService.stateOf(this)
+            val err = p.getString("mic_err", "") ?: ""
+            when {
+                st == "listening" || st == "awake" || st == "command" ->
+                    selfStep(5, "المستمع: بيسمع دلوقتي ✓ - قول «جارفيس» وهو هيرد.")
+                st.startsWith("error") || err.isNotEmpty() ->
+                    selfStep(5, "المستمع: فشل - $err")
+                st == "paused_ui" ->
+                    selfStep(5, "المستمع: متوقف لأن التطبيق قدام. اقفل التطبيق وهو هيسمع.")
+                else ->
+                    selfStep(5, "المستمع: الحالة «$st» - مفيش تأكيد إنه سامع.")
+            }
+            // نرجّع الحالة الطبيعية: التطبيق قدام، فالميكروفون للواجهة.
+            JarvisService.uiForeground(this)
+            try { ch?.invokeMethod("selfTestDone", null) } catch (_: Exception) {}
+        }, 6500)
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {

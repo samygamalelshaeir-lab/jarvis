@@ -104,6 +104,7 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
       _sttReady = false;
     }
     await loadVoices();
+    await _migrateVoiceOnce();
     await applyVoiceSettings();
     voiceprintEnrolled = await Store.hasVoiceprint();
     brainReady = await Store.hasBrain();
@@ -184,6 +185,21 @@ class Assistant extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   /// بيطبّق الصوت والسرعة والنبرة المحفوظين. لو مفيش صوت مطابق بيسيب الافتراضي.
+  /// مرة واحدة: الافتراضي القديم كان ذكر واتخزن على الجهاز، فبقى ذكر
+  /// حتى بعد ما الافتراضي اتغيّر. سامي طلب صوت أنثى، فبنصلّحه مرة واحدة
+  /// وبعدها اختياره في الإعدادات هو اللي بيمشي.
+  Future<void> _migrateVoiceOnce() async {
+    try {
+      if (await Store.flag('voice_female_fix_118', false)) return;
+      final String gender = await Store.str(Store.kVoiceGender, 'female');
+      final String name = await Store.str(Store.kVoiceName, '');
+      if (gender == 'male' && name.trim().isEmpty) {
+        await Store.setStr(Store.kVoiceGender, 'female');
+      }
+      await Store.setFlag('voice_female_fix_118', true);
+    } catch (_) {}
+  }
+
   Future<void> applyVoiceSettings() async {
     final String gender = await Store.str(Store.kVoiceGender, 'female');
     final String name = await Store.str(Store.kVoiceName, '');

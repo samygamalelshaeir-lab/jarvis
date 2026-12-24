@@ -44,7 +44,7 @@ class Brain {
                 body: jsonEncode(body))
             .timeout(timeout);
         if (r.statusCode == 200) {
-          Agent.lastGoodModel = id;
+          Agent.heal(id, model);
           return r;
         }
         if (r.statusCode != 404) return r;

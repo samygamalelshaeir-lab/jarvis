@@ -34,7 +34,30 @@ class Store {
     } catch (_) {}
   }
 
-  static Future<String> model() async => (await secret(kModel)) ?? 'gemini-3.5-flash-lite';
+  static const String kDefaultModel = 'gemini-3.5-flash-lite';
+
+  /// موديلات اتشالت من الخدمة (404). لو المستخدم لسه حاطط واحد منها،
+  /// بنرجّعه للافتراضي الشغال بدل ما كل طلب يفشل.
+  static bool isRetiredModel(String m) {
+    final String s = m.trim().toLowerCase();
+    if (s.isEmpty) return true;
+    return s.startsWith('gemini-2.5') ||
+        s == 'gemini-2.0-flash' ||
+        s == 'gemini-pro' ||
+        s == 'gemini-1.5-flash' ||
+        s == 'gemini-1.5-pro';
+  }
+
+  static Future<String> model() async {
+    final String? m = await secret(kModel);
+    if (m == null || isRetiredModel(m)) {
+      if (m != null && m.trim().isNotEmpty) {
+        try { await _sec.write(key: kModel, value: kDefaultModel); } catch (_) {}
+      }
+      return kDefaultModel;
+    }
+    return m;
+  }
 
   static Future<bool> hasBrain() async {
     final String? k = await secret(kGeminiKey);

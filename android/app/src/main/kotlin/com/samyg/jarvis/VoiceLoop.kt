@@ -42,6 +42,28 @@ class VoiceLoop(
             val n = norm(s)
             return WAKE.any { n.contains(norm(it)) }
         }
+
+        /// اسم الخطأ بالعربي، عشان يبان في الإعدادات بدل رقم مجهول.
+        fun errName(code: Int): String = when (code) {
+            SpeechRecognizer.ERROR_NETWORK_TIMEOUT -> "ERROR_NETWORK_TIMEOUT(1) الشبكة بطيئة"
+            SpeechRecognizer.ERROR_NETWORK -> "ERROR_NETWORK(2) الشبكة"
+            SpeechRecognizer.ERROR_AUDIO -> "ERROR_AUDIO(3) الميكروفون"
+            SpeechRecognizer.ERROR_SERVER -> "ERROR_SERVER(4) سيرفر جوجل"
+            SpeechRecognizer.ERROR_CLIENT -> "ERROR_CLIENT(5) المستمع اتقفل"
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "ERROR_SPEECH_TIMEOUT(6) مفيش كلام"
+            SpeechRecognizer.ERROR_NO_MATCH -> "ERROR_NO_MATCH(7) مسمعتش كلام"
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> "ERROR_RECOGNIZER_BUSY(8) في مستمع تاني واخد المايك"
+            SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "ERROR_INSUFFICIENT_PERMISSIONS(9) إذن الميكروفون"
+            SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED -> "ERROR_LANGUAGE_NOT_SUPPORTED(12) اللغة"
+            SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE -> "ERROR_LANGUAGE_UNAVAILABLE(13) اللغة"
+            SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> "ERROR_TOO_MANY_REQUESTS(14) طلبات كتير"
+            SpeechRecognizer.ERROR_SERVER_DISCONNECTED -> "ERROR_SERVER_DISCONNECTED(11) السيرفر فصل"
+            else -> "خطأ $code"
+        }
+
+        /// أخطاء الصمت العادي مش عطل، فمش بنسجلها.
+        fun isRealError(code: Int): Boolean = code != SpeechRecognizer.ERROR_NO_MATCH &&
+            code != SpeechRecognizer.ERROR_SPEECH_TIMEOUT
     }
 
     private val h = Handler(Looper.getMainLooper())
@@ -71,8 +93,7 @@ class VoiceLoop(
     }
 
     fun resume() {
-        if (!stopped) return
-        start()
+        if (stopped) start() else listen()
     }
 
     fun stop() {
@@ -87,7 +108,20 @@ class VoiceLoop(
 
     private fun prefs() = ctx.getSharedPreferences("jarvis", Context.MODE_PRIVATE)
 
+    /// آخر خطأ حقيقي، بالاسم والوقت، عشان شاشة الإعدادات تعرضه.
+    private fun recordError(code: Int) {
+        try {
+            val p = prefs()
+            p.edit()
+                .putString("mic_err", errName(code))
+                .putLong("mic_err_at", System.currentTimeMillis())
+                .putInt("mic_err_count", p.getInt("mic_err_count", 0) + 1)
+                .apply()
+        } catch (_: Exception) {}
+    }
+
     private fun initTts() {
+        if (tts != null) return
         tts = TextToSpeech(ctx) { status ->
             ttsReady = status == TextToSpeech.SUCCESS
             if (!ttsReady) return@TextToSpeech
@@ -175,6 +209,7 @@ class VoiceLoop(
                 override fun onError(error: Int) {
                     state = IDLE
                     failures++
+                    if (isRealError(error)) recordError(error)
                     onState("error:$error")
                     // كل خطأ بيرجع يسلّح تاني، بانتظار بسيط وبحد أقصى.
                     val wait = (300L * failures.coerceAtMost(6)).coerceAtMost(2000L)

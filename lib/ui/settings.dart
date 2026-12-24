@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../core/agent.dart';
 import '../core/assistant.dart';
 import '../core/latency.dart';
 import '../core/store.dart';
@@ -34,12 +35,84 @@ class _SettingsScreenState extends State<SettingsScreen> {
   double _pitch = 1.0;
   bool _bgListen = false;
   String _bgStatus = 'available';
+  Map<String, dynamic>? _diag;
+  List<String> _test = <String>[];
+  bool _testing = false;
   String _saved = '';
 
   @override
   void initState() {
     super.initState();
+    const MethodChannel('jarvis/native').setMethodCallHandler((MethodCall c) async {
+      if (c.method == 'selfTestStep') {
+        final Map<dynamic, dynamic> m = c.arguments as Map<dynamic, dynamic>;
+        final String line = '${m['n']}. ${m['text']}';
+        if (mounted) setState(() => _test = <String>[..._test, line]);
+      } else if (c.method == 'selfTestDone') {
+        if (mounted) setState(() => _testing = false);
+        _loadDiag();
+      }
+    });
     _load();
+  }
+
+  Future<void> _loadDiag() async {
+    try {
+      final Map<dynamic, dynamic>? m =
+          await const MethodChannel('jarvis/native').invokeMethod<Map<dynamic, dynamic>>('diag');
+      if (mounted && m != null) {
+        setState(() => _diag = m.map<String, dynamic>((dynamic k, dynamic v) => MapEntry<String, dynamic>('$k', v)));
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _runSelfTest() async {
+    setState(() {
+      _test = <String>[];
+      _testing = true;
+    });
+    try {
+      await const MethodChannel('jarvis/native').invokeMethod<bool>('selfTest');
+    } catch (e) {
+      if (mounted) setState(() => _testing = false);
+    }
+  }
+
+  String _ago(int ms) {
+    if (ms <= 0) return 'ولا مرة';
+    final DateTime t = DateTime.fromMillisecondsSinceEpoch(ms);
+    final Duration d = DateTime.now().difference(t);
+    final String clock = '${t.hour.toString().padLeft(2, '0')}:${t.minute.toString().padLeft(2, '0')}';
+    if (d.inMinutes < 1) return '$clock (دلوقتي)';
+    if (d.inMinutes < 60) return '$clock (من ${d.inMinutes} دقيقة)';
+    if (d.inHours < 24) return '$clock (من ${d.inHours} ساعة)';
+    return '$clock (من ${d.inDays} يوم)';
+  }
+
+  String _stateLabel(String s) {
+    switch (s) {
+      case 'listening':
+        return 'بيسمع دلوقتي';
+      case 'awake':
+        return 'سمع كلمة التنبيه';
+      case 'command':
+        return 'بياخد الأمر';
+      case 'paused_ui':
+        return 'متوقف لأن التطبيق مفتوح';
+      case 'off':
+      case 'stopped':
+        return 'متوقف';
+      case 'starting':
+        return 'بيبدأ';
+      case 'destroyed':
+        return 'اتقفل';
+      case 'refused':
+        return 'أندرويد رفض تشغيله';
+      case 'unavailable':
+        return 'مفيش خدمة تعرف على الكلام';
+      default:
+        return s.startsWith('error') ? 'فيه خطأ في المستمع' : s;
+    }
   }
 
   Future<void> _load() async {
@@ -125,6 +198,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
   }
 
+  Widget _diagCard() {
+    final Map<String, dynamic>? d = _diag;
+    final bool alive = d?['alive'] == true;
+    final String state = (d?['state'] ?? '') as String;
+    final String err = (d?['micErr'] ?? '') as String;
+    final String refusal = (d?['refusal'] ?? '') as String;
+    final String bootRefused = (d?['bootRefused'] ?? '') as String;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: const Color(0xFF07131F),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(
+            color: alive
+                ? Colors.greenAccent.withValues(alpha: 0.4)
+                : Colors.orangeAccent.withValues(alpha: 0.5)),
+      ),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: <Widget>[
+        Row(children: <Widget>[
+          Icon(alive ? Icons.check_circle : Icons.error_outline,
+              size: 16, color: alive ? Colors.greenAccent : Colors.orangeAccent),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Text(
+              d == null
+                  ? 'بقرأ حالة الخدمة...'
+                  : (alive
+                      ? 'الخدمة شغالة دلوقتي: ${_stateLabel(state)}'
+                      : 'الخدمة مش شغالة: ${_stateLabel(state)}'),
+              style: const TextStyle(color: Colors.white, fontSize: 13, height: 1.5),
+            ),
+          ),
+          InkWell(
+            onTap: _loadDiag,
+            child: const Padding(
+              padding: EdgeInsets.all(4),
+              child: Icon(Icons.refresh, size: 16, color: kCyan),
+            ),
+          ),
+        ]),
+        if (d != null) ...<Widget>[
+          const SizedBox(height: 6),
+          Text('آخر تشغيل: ${_ago((d['lastStart'] ?? 0) as int)}',
+              style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.6)),
+          Text('اشتغلت ${d['starts']} مرة · اتقفلت من غير أمرك ${d['deaths']} مرة',
+              style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.6)),
+          Text('أندرويد ${d['android']} (${d['sdk']})',
+              style: const TextStyle(color: Colors.white70, fontSize: 12, height: 1.6)),
+          if (err.isNotEmpty)
+            Text('آخر خطأ ميكروفون: $err — ${_ago((d['micErrAt'] ?? 0) as int)}',
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6)),
+          if (refusal.isNotEmpty)
+            Text('أندرويد رفض الخدمة: $refusal',
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12, height: 1.6)),
+          if (bootRefused.isNotEmpty)
+            Text('بعد الريستارت: ماقدرتش أبدأ لوحدي ($bootRefused)',
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6)),
+          if (d['micOk'] != true)
+            const Text('إذن الميكروفون مرفوض — من غير إذن مفيش استماع.',
+                style: TextStyle(color: Colors.redAccent, fontSize: 12, height: 1.6)),
+          if (d['notifOn'] != true)
+            const Text(
+                'الإشعارات مقفولة للتطبيق — الإشعار الدايم مش هيبان، والنظام ممكن يقفل الخدمة.',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6)),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton(
+              onPressed: _testing ? null : _runSelfTest,
+              child: Text(_testing ? 'بختبر...' : 'اختبر الاستماع في الخلفية دلوقتي'),
+            ),
+          ),
+          for (final String line in _test)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Text(line, style: const TextStyle(color: Colors.white, fontSize: 12, height: 1.6)),
+            ),
+        ],
+      ]),
+    );
+  }
+
   Future<void> _setGender(String g) async {
     setState(() => _gender = g);
     await Store.setStr(Store.kVoiceGender, g);
@@ -200,6 +355,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(labelText: 'اسم الموديل'),
             ),
+            const SizedBox(height: 4),
+            Text(
+              'اللي بيرد فعلاً دلوقتي: ${Agent.lastGoodModel.isNotEmpty ? Agent.lastGoodModel : _model.text}',
+              style: const TextStyle(color: Colors.white54, fontSize: 12, height: 1.6),
+            ),
+            const Text(
+              'لو حطيت موديل قديم اتشال من الخدمة، جارفيس بيستبدله لوحده بواحد شغال '
+              'وبيكتبه هنا، فمش محتاج تعمل حاجة.',
+              style: TextStyle(color: Colors.white38, fontSize: 11, height: 1.6),
+            ),
             const Divider(height: 32),
             const Text('الاستماع في الخلفية', style: TextStyle(color: kCyan, fontSize: 16)),
             const SizedBox(height: 4),
@@ -224,12 +389,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 style: const TextStyle(fontSize: 12, height: 1.6),
               ),
             ),
-            if (_bgListen)
+            if (_bgListen) ...<Widget>[
               const Text(
                 'لو التليفون قفل الخدمة لوحده: إعدادات النظام ← التطبيقات ← جارفيس ← البطارية ← «بدون قيود»، '
                 'وفي شاومي/أوبو/فيفو: «تشغيل تلقائي» و«السماح بالعمل في الخلفية».',
                 style: TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6),
               ),
+              const SizedBox(height: 6),
+              const Text(
+                'أندرويد ١٤ وأحدث: النظام مايسمحش لخدمة الميكروفون تبدأ لوحدها بعد ريستارت التليفون. '
+                'يعني بعد ما التليفون يقوم، افتح جارفيس مرة واحدة وهو هيفضل شغال بعدها.',
+                style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.6),
+              ),
+              const SizedBox(height: 10),
+              _diagCard(),
+            ],
             const Divider(height: 32),
             const Text('الصوت', style: TextStyle(color: kCyan, fontSize: 16)),
             const SizedBox(height: 6),

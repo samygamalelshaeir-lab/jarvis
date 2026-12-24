@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../persona.dart';
 import 'arabic.dart';
+import 'store.dart';
 import 'tools.dart';
 
 /// نتيجة خطوة واحدة من الموديل: يا إما كلام، يا إما طلب أداة، يا إما خطأ.
@@ -44,6 +45,14 @@ ${Persona.systemPrompt}
 
   /// آخر موديل اتأكد إنه شغال. بيستخدمه باقي التطبيق بدل ما يخمّن.
   static String lastGoodModel = '';
+
+  /// لو الموديل اللي المستخدم حاططه اتقال عليه 404، بنكتب اللي ردّ فعلاً
+  /// مكانه في التخزين، عشان الإعدادات تعرض الحقيقة مش الرقم القديم.
+  static void heal(String answered, String requested) {
+    lastGoodModel = answered;
+    if (answered.trim().isEmpty || answered.trim() == requested.trim()) return;
+    Store.setSecret(Store.kModel, answered.trim());
+  }
 
   /// بنسأل الـAPI نفسه عن الموديلات المتاحة للمفتاح ده بدل ما نفترض اسم.
   static Future<List<String>> listModels({required String apiKey}) async {
@@ -239,7 +248,7 @@ ${Persona.systemPrompt}
             .timeout(const Duration(seconds: 18));
         if (r.statusCode == 200) {
           ok = r;
-          lastGoodModel = id;
+          heal(id, model);
           break;
         }
         lastStatus = r.statusCode;
