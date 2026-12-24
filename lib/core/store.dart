@@ -119,4 +119,5 @@ class Store {
   static const String kCity = 'city';
   static const String kFaceMode = 'face_mode';
   static const String kHandMode = 'hand_mode';
+  static const String kFolderName = 'allowed_folder_name';
 }

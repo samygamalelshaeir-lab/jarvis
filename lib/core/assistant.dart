@@ -8,6 +8,8 @@ import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import '../persona.dart';
 import 'actions.dart';
+import 'agent.dart';
+import 'tools.dart';
 import 'arabic.dart';
 import 'brain.dart';
 import 'faceprint.dart';
@@ -27,6 +29,8 @@ class Assistant extends ChangeNotifier {
   String reply = '';
   String? pendingQuestion;
   IntentResult? pendingIntent;
+  ToolCall? pendingTool;
+  String pendingActionText = '';
   bool awaitingConfirm = false;
   bool voiceprintEnrolled = false;
   bool brainReady = false;
@@ -312,6 +316,13 @@ class Assistant extends ChangeNotifier {
     LatencyLog.i.add(Stage.intent, sw.elapsedMilliseconds);
     _note('heard="$t" intent=${r.kind.name} conf=${r.confidence}');
 
+    // 0) الأمر مش محلي أو مش واضح: بيتبعت للموديل مع الأدوات المعلنة.
+    //    الموديل بيختار أداة، والتطبيق هو اللي بينفذ — وبعد تأكيد لو بتغيّر حاجة.
+    if (r.kind == IntentKind.unknown || r.confidence < IntentParser.minConfidence) {
+      final bool handled = await planWithAgent(t);
+      if (handled) return;
+    }
+
     // 1) مش واثق => سؤال واحد بدل التنفيذ
     if (r.confidence < IntentParser.minConfidence) {
       await _askFor(r.clarification ?? Persona.askAgain, t);
@@ -348,16 +359,102 @@ class Assistant extends ChangeNotifier {
   }
 
   Future<void> confirmYes() async {
+    final ToolCall? tc = pendingTool;
     final IntentResult? r = pendingIntent;
     awaitingConfirm = false;
+    pendingTool = null;
     pendingIntent = null;
+    pendingActionText = '';
+    if (tc != null) {
+      await runTool(tc, heard);
+      return;
+    }
     if (r == null) return;
     await execute(r, heard);
+  }
+
+  /// الموديل بيختار أداة من القايمة، والتطبيق بينفذها. لو الأداة بتغيّر حاجة
+  /// في الجهاز بنوقف ونعرض عليه بالعربي هو هيعمل إيه، ونستنى تأكيده.
+  Future<bool> planWithAgent(String text) async {
+    final String? key = await Store.secret(Store.kGeminiKey);
+    if (key == null || key.trim().isEmpty) return false;
+    phase = Phase.thinking;
+    statusAr = 'بفكر...';
+    notifyListeners();
+    final AgentStep step =
+        await Agent.plan(text: text, apiKey: key, model: await Store.model());
+    LatencyLog.i.add(Stage.brain, step.ms);
+    if (step.error != null) {
+      _note('agent error: ${step.error}');
+      return false;
+    }
+    final ToolCall? call = step.call;
+    if (call != null) {
+      final String desc = JarvisTools.describe(call.name, call.args);
+      _note('agent tool: ${call.summary}');
+      if (JarvisTools.changesState(call.name)) {
+        pendingTool = call;
+        pendingActionText = desc;
+        awaitingConfirm = true;
+        reply = desc;
+        statusAr = desc;
+        phase = Phase.listening;
+        notifyListeners();
+        await _speak('$desc أنفذ؟');
+        return true;
+      }
+      await runTool(call, text);
+      return true;
+    }
+    final String? answer = step.text;
+    if (answer == null) return false;
+    reply = answer;
+    statusAr = answer;
+    phase = Phase.speaking;
+    notifyListeners();
+    await _speak(answer);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
+    return true;
+  }
+
+  /// تنفيذ أداة واحدة. النتيجة الحقيقية بترجع للموديل يصيغ الجملة،
+  /// والفشل بيفضل فشل — مفيش نجاح صامت.
+  Future<void> runTool(ToolCall call, String text) async {
+    phase = Phase.thinking;
+    statusAr = 'بنفذ...';
+    notifyListeners();
+    final ToolOutcome out = await JarvisTools.run(call);
+    _note('tool ${call.name} ok=${out.ok} :: ${out.speak}');
+    String answer = out.speak;
+    final String? key = await Store.secret(Store.kGeminiKey);
+    if (key != null && key.trim().isNotEmpty) {
+      final AgentStep step = await Agent.finish(
+          text: text,
+          call: call,
+          outcome: out,
+          apiKey: key,
+          model: await Store.model());
+      if (step.text != null) answer = step.text!;
+    }
+    reply = answer;
+    statusAr = answer;
+    phase = Phase.speaking;
+    notifyListeners();
+    await _speak(answer);
+    _busy = false;
+    phase = Phase.idle;
+    notifyListeners();
+    _startIdleListening();
   }
 
   Future<void> confirmNo() async {
     awaitingConfirm = false;
     pendingIntent = null;
+    pendingTool = null;
+    pendingActionText = '';
     reply = 'تمام، مش هنفذ.';
     statusAr = reply;
     phase = Phase.speaking;
@@ -469,8 +566,8 @@ class Assistant extends ChangeNotifier {
           }
         }
       } else {
-        answer = 'معنديش إجابة للأمر ده من غير مفتاح الموديل. '
-            'أقدر أقولك الوقت، أضبط منبه، أكتب ملاحظة، أحسب، أو أفتح تطبيق.';
+        answer = 'الأوامر الجديدة محتاجة مفتاح Gemini. من غير مفتاح أنا شغال '
+            'بالأوامر المحلية بس: الوقت، منبه، ملاحظة، حسبة، فتح تطبيق.';
       }
     } else if (!ok && answer.isNotEmpty) {
       // فشل التنفيذ: بنقول الحقيقة

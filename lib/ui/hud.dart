@@ -139,9 +139,9 @@ class _HudScreenState extends State<HudScreen> with SingleTickerProviderStateMix
                       Row(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: <Widget>[
-                          _pill('أيوه', kCyan, a.confirmYes),
+                          _pill(a.pendingTool != null ? 'نفّذ' : 'أيوه', kCyan, a.confirmYes),
                           const SizedBox(width: 12),
-                          _pill('لأ', kRed, a.confirmNo),
+                          _pill(a.pendingTool != null ? 'إلغاء' : 'لأ', kRed, a.confirmNo),
                         ],
                       ),
                     const SizedBox(height: 10),

@@ -52,6 +52,7 @@
             android:name="flutterEmbedding"
             android:value="2" />
         <receiver android:name=".AlarmReceiver" android:exported="false"/>
+            <receiver android:name=".ReminderReceiver" android:exported="false" />
     <receiver android:name=".BootReceiver" android:exported="true" android:directBootAware="false">
         <intent-filter>
             <action android:name="android.intent.action.BOOT_COMPLETED"/>

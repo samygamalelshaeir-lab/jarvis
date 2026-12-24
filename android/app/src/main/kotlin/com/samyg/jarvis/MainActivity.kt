@@ -1,6 +1,7 @@
 package com.samyg.jarvis
 
 import android.app.AlarmManager
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -10,6 +11,7 @@ import android.content.Intent
 import android.hardware.camera2.CameraManager
 import android.Manifest
 import android.content.pm.PackageManager
+import android.provider.DocumentsContract
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioRecord
@@ -90,6 +92,13 @@ class MainActivity : FlutterActivity() {
                         "captureFrame" -> result.success(captureFrame())
                         "detectFace" -> result.success(detectFace())
                         "detectHand" -> result.success(detectHand())
+                        "pickFolder" -> result.success(pickFolder())
+                        "folderName" -> result.success(folderName())
+                        "findFile" -> result.success(findFile(call.argument<String>("query") ?: ""))
+                        "openFile" -> result.success(openFile(call.argument<String>("name") ?: ""))
+                        "setReminder" -> result.success(setReminder(
+                            call.argument<String>("text") ?: "",
+                            (call.argument<Any>("at") as? Number)?.toLong() ?: 0L))
                         "setAutostart" -> {
                             val on = call.argument<Boolean>("on") ?: false
                             JarvisService.setEnabled(this, on)
@@ -504,6 +513,112 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun prefs() = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+
+    private fun pickFolder(): Boolean {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        startActivityForResult(i, 4242)
+        return true
+    }
+
+    private fun folderName(): String = prefs().getString("folder_name", "") ?: ""
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 4242 || resultCode != RESULT_OK) return
+        val uri: Uri = data?.data ?: return
+        try {
+            contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
+        val raw = uri.lastPathSegment ?: "مجلد"
+        val name = raw.substringAfterLast(':').ifEmpty { raw.substringAfterLast('/') }.ifEmpty { "مجلد" }
+        prefs().edit().putString("folder_uri", uri.toString()).putString("folder_name", name).apply()
+    }
+
+    private fun norm(s: String): String = s.lowercase()
+        .replace('أ', 'ا').replace('إ', 'ا').replace('آ', 'ا')
+        .replace('ة', 'ه').replace('ى', 'ي')
+
+    /// كل الملفات اللي جوه المجلد المسموح بس (٣ مستويات). مفيش أي مسح للموبايل.
+    private fun treeFiles(): List<Triple<String, Uri, String>> {
+        val raw = prefs().getString("folder_uri", null) ?: return emptyList()
+        val tree = Uri.parse(raw)
+        val out = ArrayList<Triple<String, Uri, String>>()
+        fun walk(dir: Uri, depth: Int) {
+            if (depth > 3) return
+            try {
+                val kids = DocumentsContract.buildChildDocumentsUriUsingTree(
+                    dir, DocumentsContract.getDocumentId(dir))
+                contentResolver.query(kids, arrayOf(
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE), null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getString(0) ?: continue
+                        val nm = c.getString(1) ?: ""
+                        val mime = c.getString(2) ?: ""
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(tree, id)
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            walk(docUri, depth + 1)
+                        } else {
+                            out.add(Triple(nm, docUri, mime))
+                        }
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        walk(tree, 0)
+        return out
+    }
+
+    private fun findFile(query: String): List<Map<String, String>> {
+        val q = norm(query.trim())
+        if (q.isEmpty()) return emptyList()
+        return treeFiles().filter { norm(it.first).contains(q) }.take(5)
+            .map { mapOf("name" to it.first, "uri" to it.second.toString(), "mime" to it.third) }
+    }
+
+    private fun openFile(name: String): Boolean {
+        val all = findFile(name)
+        val target = all.firstOrNull { norm(it["name"] ?: "") == norm(name) } ?: all.firstOrNull()
+            ?: return false
+        val uri = Uri.parse(target["uri"])
+        val mime = target["mime"]?.ifEmpty { "*/*" } ?: "*/*"
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        return try {
+            startActivity(i)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun setReminder(text: String, at: Long): Boolean {
+        if (text.isBlank() || at <= System.currentTimeMillis()) return false
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 5151)
+            return false
+        }
+        val am = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val i = Intent(this, ReminderReceiver::class.java).putExtra("text", text)
+        val pi = PendingIntent.getBroadcast(this, (at / 1000L).toInt(), i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        try {
+            if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            }
+        } catch (_: Exception) {
+            return false
+        }
+        return true
+    }
+
     /// إعدادات التشغيل التلقائي لكل شركة. أندرويد مش بيوحّدها، فبنفتح
     /// اللي بنعرفه وبنرجع الاسم عشان التطبيق يقول للمستخدم يعمل إيه.
     private fun openAutostartSettings(): String {
@@ -673,5 +788,29 @@ class AlarmReceiver : BroadcastReceiver() {
             .setAutoCancel(true)
             .build()
         nm.notify((System.currentTimeMillis() % 100000).toInt(), notif)
+    }
+}
+
+/// مستقبل التذكير: بيبني إشعار عادي لما الميعاد يوصل.
+class ReminderReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val text = intent.getStringExtra("text") ?: "تذكير من جارفيس"
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (Build.VERSION.SDK_INT >= 26) {
+            nm.createNotificationChannel(
+                NotificationChannel("jarvis_reminders", "تذكيرات جارفيس", NotificationManager.IMPORTANCE_HIGH))
+        }
+        val open = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val b = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, "jarvis_reminders")
+        else Notification.Builder(context)
+        b.setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("جارفيس")
+            .setContentText(text)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+        try {
+            nm.notify((System.currentTimeMillis() % 100000).toInt(), b.build())
+        } catch (_: Exception) {}
     }
 }

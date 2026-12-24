@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../core/assistant.dart';
 import '../core/latency.dart';
 import '../core/store.dart';
@@ -24,6 +25,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _handMode = false;
   bool _confirm = true;
   bool _hasKey = false;
+  String _folder = '';
   String _saved = '';
 
   @override
@@ -42,6 +44,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final bool fm = await Store.flag(Store.kFaceMode, true);
     final bool fp = await Store.hasFaceprint();
     final bool hm = await Store.flag(Store.kHandMode, false);
+    final String folder = await Store.str(Store.kFolderName, '');
     if (!mounted) return;
     setState(() {
       _hasKey = k != null && k.isNotEmpty;
@@ -53,7 +56,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _confirm = conf;
       _faceMode = fm && fp;
       _handMode = hm;
+      _folder = folder;
     });
+  }
+
+  /// اختيار مجلد واحد بيسمح بيه المستخدم. من غيره أدوات الملفات بترفض بأمانة.
+  Future<void> _pickFolder() async {
+    const MethodChannel ch = MethodChannel('jarvis/native');
+    try {
+      await ch.invokeMethod<bool>('pickFolder');
+    } catch (_) {}
+    await Future<void>.delayed(const Duration(seconds: 2));
+    String n = '';
+    try {
+      n = await ch.invokeMethod<String>('folderName') ?? '';
+    } catch (_) {}
+    await Store.setStr(Store.kFolderName, n);
+    if (mounted) setState(() => _folder = n);
   }
 
   Future<void> _save() async {
@@ -103,6 +122,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               decoration: const InputDecoration(labelText: 'اسم الموديل'),
             ),
             const Divider(height: 32),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text('المجلد المسموح لجارفيس'),
+              subtitle: Text(
+                _folder.isEmpty
+                    ? 'مفيش مجلد. جارفيس مش بيشوف أي ملف على الموبايل غير اللي انت تختاره هنا.'
+                    : _folder,
+                style: const TextStyle(fontSize: 12),
+              ),
+              trailing: TextButton(
+                onPressed: _pickFolder,
+                child: const Text('اختار'),
+              ),
+            ),
             SwitchListTile(
               value: _gate,
               onChanged: (bool v) => setState(() => _gate = v),
