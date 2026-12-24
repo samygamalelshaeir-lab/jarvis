@@ -92,6 +92,22 @@ class MainActivity : FlutterActivity() {
                         "captureFrame" -> result.success(captureFrame())
                         "detectFace" -> result.success(detectFace())
                         "detectHand" -> result.success(detectHand())
+                        "setBgListen" -> {
+                            val on = call.argument<Boolean>("on") ?: false
+                            getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+                                .edit().putBoolean("bg_listen", on).apply()
+                            if (on) {
+                                getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+                                    .edit().putBoolean("autostart", true).apply()
+                                JarvisService.start(this)
+                            } else {
+                                JarvisService.stop(this)
+                            }
+                            result.success(true)
+                        }
+                        "bgListenStatus" -> result.success(
+                            if (android.speech.SpeechRecognizer.isRecognitionAvailable(this))
+                                "available" else "unavailable")
                         "listVoices" -> listVoices(result)
                         "openWifiSettings" -> {
                             try {

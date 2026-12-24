@@ -42,14 +42,48 @@ class JarvisService : Service() {
         }
     }
 
+    private var loop: VoiceLoop? = null
+    private var state = "stopped"
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        val on = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+            .getBoolean("bg_listen", false)
+        if (on) startLoop()
+    }
+
+    private fun startLoop() {
+        if (loop != null) return
+        loop = VoiceLoop(this) { st ->
+            state = st
+            updateNotification()
+        }
+        loop?.start()
+    }
+
+    private fun stopLoop() {
+        loop?.stop()
+        loop = null
+        state = "stopped"
+    }
+
+    override fun onDestroy() {
+        stopLoop()
+        super.onDestroy()
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            stopLoop()
             stopSelf()
             return START_NOT_STICKY
         }
         createChannel()
+        val wantLoop = getSharedPreferences("jarvis", Context.MODE_PRIVATE)
+            .getBoolean("bg_listen", false)
+        if (wantLoop) startLoop() else stopLoop()
         try {
             startForeground(NOTIF_ID, notification())
         } catch (e: Exception) {
@@ -82,12 +116,24 @@ class JarvisService : Service() {
             Notification.Builder(this, CHANNEL_ID)
         else
             @Suppress("DEPRECATION") Notification.Builder(this)
+        val text = when {
+            loop == null -> "الاستماع في الخلفية متوقف. تقدر تشغله من إعدادات جارفيس."
+            state == "unavailable" -> "التليفون رافض خدمة التعرف على الكلام في الخلفية."
+            else -> "بيسمع كلمة «جارفيس» وهو في الخلفية. ده بياكل بطارية أكتر."
+        }
         return b.setContentTitle("جارفيس شغال")
-            .setContentText("قول «جارفيس» لما تفتح التطبيق. الإشعار ده بيبان على طول.")
+            .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(open)
             .setOngoing(true)
             .build()
+    }
+
+    private fun updateNotification() {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, notification())
+        } catch (_: Exception) {}
     }
 }
 

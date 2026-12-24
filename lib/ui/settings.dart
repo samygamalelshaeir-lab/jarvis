@@ -30,6 +30,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   String _voiceName = '';
   double _rate = 0.5;
   double _pitch = 1.0;
+  bool _bgListen = false;
+  String _bgStatus = 'available';
   String _saved = '';
 
   @override
@@ -53,6 +55,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final String vname = await Store.str(Store.kVoiceName, '');
     final double rate = await Store.dbl(Store.kRate, 0.5);
     final double pitch = await Store.dbl(Store.kPitch, 1.0);
+    final bool bg = await Store.flag(Store.kBgListen, false);
+    String bgStatus = 'available';
+    try {
+      bgStatus = await const MethodChannel('jarvis/native')
+              .invokeMethod<String>('bgListenStatus') ??
+          'available';
+    } catch (_) {}
     await widget.a.loadVoices();
     if (!mounted) return;
     setState(() {
@@ -70,6 +79,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _voiceName = vname;
       _rate = rate;
       _pitch = pitch;
+      _bgListen = bg;
+      _bgStatus = bgStatus;
     });
   }
 
@@ -101,6 +112,15 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 .any(name.toLowerCase().contains));
     final String tag = fem ? ' · أنثى' : (masc ? ' · ذكر' : '');
     return '$name$tag';
+  }
+
+  Future<void> _setBgListen(bool on) async {
+    setState(() => _bgListen = on);
+    await Store.setFlag(Store.kBgListen, on);
+    try {
+      await const MethodChannel('jarvis/native')
+          .invokeMethod<bool>('setBgListen', <String, dynamic>{'on': on});
+    } catch (_) {}
   }
 
   Future<void> _setGender(String g) async {
@@ -178,6 +198,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
               style: const TextStyle(color: Colors.white),
               decoration: const InputDecoration(labelText: 'اسم الموديل'),
             ),
+            const Divider(height: 32),
+            const Text('الاستماع في الخلفية', style: TextStyle(color: kCyan, fontSize: 16)),
+            const SizedBox(height: 4),
+            const Text(
+              'لما تشغّله، جارفيس بيفضل سامع كلمة «جارفيس» والتطبيق مقفول أو الشاشة مطفية، '
+              'وبيرد عليك بالصوت. ده بياكل بطارية أكتر، لأن التعرف على الكلام شغال على طول، '
+              'وأندرويد بيعرض إشعار دايم عشان تعرف إن الميكروفون شغال.',
+              style: TextStyle(color: Colors.white54, fontSize: 12, height: 1.6),
+            ),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _bgListen,
+              onChanged: _bgStatus == 'unavailable' ? null : _setBgListen,
+              title: const Text('خلّيه يسمع في الخلفية'),
+              subtitle: Text(
+                _bgStatus == 'unavailable'
+                    ? 'التليفون ده رافض خدمة التعرف على الكلام. جرّب تنزّل خدمة «Speech Recognition & Synthesis» '
+                        'من جوجل بلاي، وبعدها شغّل الإذن من إعدادات النظام.'
+                    : (_bgListen
+                        ? 'شغال دلوقتي: بيسمع كلمة «جارفيس» في الخلفية.'
+                        : 'متوقف. البطارية مش بتتأثر.'),
+                style: const TextStyle(fontSize: 12, height: 1.6),
+              ),
+            ),
+            if (_bgListen)
+              const Text(
+                'لو التليفون قفل الخدمة لوحده: إعدادات النظام ← التطبيقات ← جارفيس ← البطارية ← «بدون قيود»، '
+                'وفي شاومي/أوبو/فيفو: «تشغيل تلقائي» و«السماح بالعمل في الخلفية».',
+                style: TextStyle(color: Colors.orangeAccent, fontSize: 12, height: 1.6),
+              ),
             const Divider(height: 32),
             const Text('الصوت', style: TextStyle(color: kCyan, fontSize: 16)),
             const SizedBox(height: 6),
