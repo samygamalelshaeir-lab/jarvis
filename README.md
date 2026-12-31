@@ -10,7 +10,7 @@ Who it is for: someone who wants an assistant in Egyptian Arabic that works with
 account and without a key for the everyday commands, and who would rather hear "I
 cannot do that" than a confident answer that is wrong.
 
-![The app icon](web/icons/Icon-512.png)
+<img src="web/icons/Icon-512.png" width="120" alt="The app icon">
 
 *The icon the build ships with. There is no screenshot of the HUD in this repository
 yet.*
