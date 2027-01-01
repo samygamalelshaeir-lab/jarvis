@@ -1,0 +1,20 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+      - run: flutter pub get
+      # live_probe_test.dart needs a Gemini key and the network, so it stays out of CI
+      - run: flutter test test/intent_test.dart test/offline_commands_test.dart test/generalisation_test.dart
